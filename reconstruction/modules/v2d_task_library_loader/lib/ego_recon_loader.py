@@ -453,6 +453,53 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         mesh_paths = {body_name: str(src.mesh_path)}
         return load_meshes_to_device(mesh_paths, device, vertex_scale=src.object_scale)
 
+    def refine_interaction(
+        self, sequence_info: SequenceInfo, mano: MANO, raw_data: dict[str, Any],
+        mano_results: dict[str, Any], object_data: dict[str, Any], meshes: dict[str, Any],
+    ) -> dict[str, dict[str, torch.Tensor]] | None:
+        """Refine the same aligned geometry that will be serialized for EMR."""
+        if not getattr(self._args, "egomatrix", False):
+            return None
+
+        from robotic_grounding.retarget.params import MANO_HAND_LINKS
+        from v2d.task_library_loader.lib.egomatrix import refine
+
+        src = sequence_info.source
+        body = sequence_info.object_body_names[0]
+        poses = object_data[body][0]
+        R, t = self._scene_align(sequence_info)
+        default = np.ones(len(poses), dtype=bool)
+        with np.load(src.npz_path, allow_pickle=False) as data:
+            cameras = data["camera_to_world_transform"][:, :3, 3] @ R.T + t
+            valid = {
+                side: data.get(f"hand_{side}_is_valid", default).astype(bool)
+                for side in mano_results
+            }
+            camera_ok = data.get("camera_is_valid", default).astype(bool)
+            object_ok = data.get("object_is_valid", default).astype(bool)
+            if any(mask.shape != default.shape for mask in (*valid.values(), camera_ok, object_ok)):
+                raise ValueError("Expected one validity flag per frame")
+            valid["scene"] = camera_ok & object_ok
+        evidence = {}
+        sidecar = src.result_dir / "egomatrix_contacts.npz"
+        if sidecar.exists():
+            with np.load(sidecar, allow_pickle=False) as scores:
+                for side in mano_results:
+                    keys = (f"{side}_haco", f"{side}_proximity")
+                    if any(k in scores for k in keys):
+                        if not all(k in scores for k in keys):
+                            raise ValueError(f"Expected both {keys} in {sidecar}")
+                        evidence[side] = tuple(scores[k].astype(float) for k in keys)
+                if not evidence:
+                    raise ValueError(f"No hand contact scores in {sidecar}")
+        contacts = refine(
+            mano, raw_data, mano_results, meshes[body], poses, cameras, valid,
+            evidence, list(MANO_HAND_LINKS.values()), self._args.ground_z_offset,
+        )
+        root_pos, root_aa = poses_to_root_position_and_axis_angle(poses)
+        object_data[body] = (poses, root_pos, root_aa, None)
+        return contacts
+
     def get_mano_kwargs(self) -> dict[str, Any]:
         """Ego/WiLoR hand params use use_pca=False, center_idx=None, flat_hand_mean=True.
 
@@ -632,6 +679,10 @@ def parse_args() -> argparse.Namespace:
         help="Extra rotation (degrees) about world +z applied to the aligned scene "
         "(object + hands + support). Use to correct an arbitrary-yaw heading left by "
         "gravity alignment, e.g. -90 to undo a -90 deg offset.",
+    )
+    parser.add_argument(
+        "--egomatrix", action="store_true",
+        help="Refine the single rigid object and both MANO tracks before contact export.",
     )
     return parser.parse_args()
 
