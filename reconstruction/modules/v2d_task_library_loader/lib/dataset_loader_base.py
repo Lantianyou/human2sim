@@ -513,6 +513,13 @@ class DatasetLoaderBase(ABC):
                 file=sys.stderr,
             )
 
+    def refine_interaction(
+        self, sequence_info: SequenceInfo, mano: MANO, raw_data: dict[str, Any],
+        mano_results: dict[str, Any], object_data: dict[str, Any], meshes: dict[str, Any],
+    ) -> dict[str, dict[str, torch.Tensor]] | None:
+        """Optionally refine world tracks and supply synchronized per-link contacts."""
+        return None
+
     def run(self, args: Any) -> None:
         """Common pipeline: list sequences, load MANO/object, log timesteps, save."""
         self._args = args
@@ -668,6 +675,9 @@ class DatasetLoaderBase(ABC):
                     betas=raw_data[f"{side}_betas"],
                 )
 
+            refined_contacts = self.refine_interaction(
+                sequence_info, mano, raw_data, mano_results, object_data, object_mesh_meshes
+            )
             frame_start, frame_end = self.get_frame_range(H)
             for frame_id in range(frame_start, frame_end):
                 joints: dict[str, torch.Tensor] = {}
@@ -724,7 +734,12 @@ class DatasetLoaderBase(ABC):
 
                 # Compute contact positions on hand links, object surface, contact normals, and part ids.
                 contact_data: dict[str, dict[str, torch.Tensor]] = {}
-                if frame_poses.object_surface_points_world is not None:
+                if refined_contacts is not None:
+                    contact_data = {
+                        side: {key: values[frame_id] for key, values in data.items()}
+                        for side, data in refined_contacts.items()
+                    }
+                elif frame_poses.object_surface_points_world is not None:
                     for handle in viser_contact_handles:
                         handle.remove()
                     viser_contact_handles.clear()
