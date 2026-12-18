@@ -148,6 +148,8 @@ class MANO:
         global_orient: torch.Tensor,
         transl: torch.Tensor,
         finger_pose: torch.Tensor,
+        *,
+        vertices_only: bool = False,
     ) -> Dict[str, torch.Tensor]:
         """
         Forward pass of the MANO model.
@@ -158,6 +160,7 @@ class MANO:
             global_orient: torch.Tensor, (B, 3)
             transl: torch.Tensor, (B, 3)
             finger_pose: torch.Tensor, (B, 45) or (B, 15, 3)
+            vertices_only: Skip joint-frame construction for surface optimization.
         """
         # 1. Check input shapes
         assert betas.ndim in {1, 2}, "Betas must be of shape (B, 10) or (10)"
@@ -202,6 +205,8 @@ class MANO:
             vertices = mano_results.verts.clone()
             vertices[..., 0] *= -1.0
             vertices = vertices + transl
+            if vertices_only:
+                return {"vertices": vertices}
             T_g_p = self._reflect_x_transforms(mano_results.transforms_abs.clone())
             T_g_p[:, :, :3, 3] += transl
         else:
@@ -214,6 +219,8 @@ class MANO:
             # 4. Apply translation
             joints = mano_results.joints + transl
             vertices = mano_results.verts + transl
+            if vertices_only:
+                return {"vertices": vertices}
             T_g_p = mano_results.transforms_abs
             T_g_p[:, :, :3, 3] += transl
 
