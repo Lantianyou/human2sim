@@ -13,6 +13,7 @@ dependencies = [
     "numpy",
     "scipy",
     "trimesh",
+    "libigl>=2.6.2,<2.7",  # object-space BVH and batched ray intersections
     "tqdm",
     "viser",
     "pyarrow",      # data_logger (ManoSharpaData) Parquet I/O
