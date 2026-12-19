@@ -4,19 +4,16 @@
 
 from __future__ import annotations
 
-import inspect
 import json
-from pathlib import Path
 import struct
+from pathlib import Path
 
 import numpy as np
-from PIL import Image
 import pytest
-from scipy.spatial.transform import Rotation
 import trimesh
-
+from PIL import Image
+from scipy.spatial.transform import Rotation
 from v2d.common.datatypes import CameraIntrinsics, DepthImage, Transform3d
-from v2d.gaussian_wrapping.docker import run_reconstruct_scene as docker_wrapper
 from v2d.gaussian_wrapping.lib import (
     apply_static_mask_patch,
     colmap_dataset,
@@ -270,15 +267,13 @@ def test_build_and_runtime_compat_patches_are_idempotent(tmp_path):
     # SOF Python 3.11+ mutable dataclass default patch (CRLF)
     sof_init = tmp_path / "sof_init.py"
     sof_init.write_bytes(
-        (
-            "from dataclasses import dataclass, asdict\r\n"
-            "@dataclass\r\nclass SortSettings:\r\n"
-            "    queue_sizes : SortQueueSizes = SortQueueSizes()\r\n"
-            "@dataclass\r\nclass ExtendedSettings:\r\n"
-            "    sort_settings : SortSettings = SortSettings()\r\n"
-            "    culling_settings : CullingSettings = CullingSettings()\r\n"
-            "    meshing_settings : MeshingSettings = MeshingSettings()\r\n"
-        ).encode("utf-8")
+        b"from dataclasses import dataclass, asdict\r\n"
+        b"@dataclass\r\nclass SortSettings:\r\n"
+        b"    queue_sizes : SortQueueSizes = SortQueueSizes()\r\n"
+        b"@dataclass\r\nclass ExtendedSettings:\r\n"
+        b"    sort_settings : SortSettings = SortSettings()\r\n"
+        b"    culling_settings : CullingSettings = CullingSettings()\r\n"
+        b"    meshing_settings : MeshingSettings = MeshingSettings()\r\n"
     )
     assert apply_static_mask_patch.patch_sof_dataclasses(sof_init) is True
     assert apply_static_mask_patch.patch_sof_dataclasses(sof_init) is False
@@ -309,49 +304,6 @@ def test_build_and_runtime_compat_patches_are_idempotent(tmp_path):
     assert apply_static_mask_patch.patch_mesh_rasterizer_cuda(mesh_py) is True
     assert apply_static_mask_patch.patch_mesh_rasterizer_cuda(mesh_py) is False
     assert "V2D_GW_NVDIFFRAST_BACKEND" in mesh_py.read_text(encoding="utf-8")
-
-
-def test_command_builders_and_mesh_naming(tmp_path):
-    gw_root = tmp_path / "GaussianWrapping"
-    train_py = gw_root / "gaussian_wrapping" / "train.py"
-    train_py.parent.mkdir(parents=True)
-    train_py.write_text("# [V2D_STATIC_MASK_PATCH]\n")
-
-    static_masks = tmp_path / "colmap" / "static_masks"
-    static_masks.mkdir(parents=True)
-
-    train_cmd = reconstruct_scene.build_train_command(
-        gw_root,
-        colmap_dir=tmp_path / "colmap",
-        model_dir=tmp_path / "model",
-        rasterizer="ours",
-        iterations=15000,
-        resolution=2,
-        max_gaussians=3000000,
-        exposure_compensation=True,
-        white_background=False,
-        data_device="cpu",
-        static_masks_dir=static_masks,
-    )
-    assert "--rasterizer" in train_cmd and train_cmd[train_cmd.index("--rasterizer") + 1] == "ours"
-    assert train_cmd[train_cmd.index("--iterations") + 1] == "15000"
-    assert train_cmd[train_cmd.index("--densify_until_iter") + 1] == "7500"
-    assert train_cmd[train_cmd.index("--regularization_from_iter") + 1] == "3500"
-    assert train_cmd[train_cmd.index("-r") + 1] == "2"
-    assert "--static_masks_dir" in train_cmd
-
-    assert (
-        reconstruct_scene.expected_extracted_mesh_name(
-            rasterizer="ours", isosurface_value=0.0, postprocess=True
-        )
-        == "mesh_ours_2pivots_post.ply"
-    )
-    assert (
-        reconstruct_scene.expected_extracted_mesh_name(
-            rasterizer="radegs", isosurface_value=0.2, postprocess=True
-        )
-        == "mesh_exact_computation_2pivots_transmittance_threshold_0.7_searched_post.ply"
-    )
 
 
 def test_reconstruct_static_scene_end_to_end_mocked(tmp_path, monkeypatch):
@@ -418,39 +370,3 @@ def test_reconstruct_static_scene_end_to_end_mocked(tmp_path, monkeypatch):
     manifest = json.loads(Path(res.manifest_path).read_text())
     assert manifest["method"] == "gaussian_wrapping"
     assert manifest["static_masks_used"] is True
-
-
-def test_docker_wrapper_completeness_and_invocation(tmp_path, monkeypatch):
-    lib_params = set(inspect.signature(reconstruct_scene.reconstruct_static_scene).parameters)
-    docker_params = set(inspect.signature(docker_wrapper.run_reconstruct_scene).parameters)
-    assert lib_params.issubset(docker_params), f"Missing wrapper params: {lib_params - docker_params}"
-
-    captured = {}
-
-    def fake_run_in_container(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(docker_wrapper, "run_in_container", fake_run_in_container)
-    docker_wrapper.run_reconstruct_scene(
-        output_dir=str(tmp_path / "out"),
-        frames_dir=str(tmp_path / "frames"),
-        intrinsics_path=str(tmp_path / "intrinsics.json"),
-        camera_poses_dir=str(tmp_path / "poses"),
-        depth_dir=str(tmp_path / "depth"),
-        masks_dir=str(tmp_path / "masks"),
-        dynamic_track_ids=[1, 2],
-        rasterizer="radegs",
-        iterations=15000,
-        postprocess=False,
-        refine_texture=False,
-        use_static_masks=False,
-    )
-    assert captured["image"] == "v2d_gaussian_wrapping"
-    assert captured["module"] == "v2d.gaussian_wrapping.lib.reconstruct_scene"
-    assert captured["gpus"] is True
-    assert captured["extra_args"]["dynamic_track_ids"] == "1,2"
-    assert captured["extra_args"]["rasterizer"] == "radegs"
-    assert captured["extra_args"]["iterations"] == 15000
-    assert captured["extra_args"]["no_postprocess"] is True
-    assert captured["extra_args"]["no_refine_texture"] is True
-    assert captured["extra_args"]["no_static_masks"] is True

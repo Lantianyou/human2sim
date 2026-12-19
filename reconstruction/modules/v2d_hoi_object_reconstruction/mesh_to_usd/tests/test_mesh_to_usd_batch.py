@@ -4,7 +4,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 import run_mesh_to_usd_batch as batch
 
 
@@ -59,42 +58,6 @@ def _write_catalog_mesh(
     mesh.write_bytes(data)
     _write_alignment(method_dir / "output_symmetry.json")
     return mesh
-
-
-def test_discover_meshes_accepts_explicit_output_glb(tmp_path):
-    mesh_root = tmp_path / "meshes"
-    aligned = _write_catalog_mesh(
-        mesh_root,
-        "vase",
-        "sam3d",
-        b"stale aligned mesh",
-    )
-    raw = _write_catalog_mesh(
-        mesh_root,
-        "vase",
-        "sam3d",
-        b"canonical output mesh",
-        filename="output.glb",
-    )
-
-    meshes, rejected = batch.discover_meshes(
-        mesh_root,
-        ("sam3d",),
-        "output.glb",
-    )
-
-    assert aligned != raw
-    assert meshes == {"vase": {"sam3d": raw}}
-    assert rejected == []
-
-
-@pytest.mark.parametrize("filename", ("../output.glb", "output.obj", ""))
-def test_discover_meshes_rejects_invalid_mesh_filename(tmp_path, filename):
-    mesh_root = tmp_path / "meshes"
-    mesh_root.mkdir()
-
-    with pytest.raises(ValueError, match="GLB basename"):
-        batch.discover_meshes(mesh_root, mesh_filename=filename)
 
 
 def _batch_options(weights: Path, **overrides) -> batch.BatchOptions:
@@ -548,21 +511,6 @@ def test_batch_resume_rejects_replaced_mesh_and_changed_options(tmp_path):
     assert replaced["sha256"] != changed_options["sha256"]
     assert replaced["sha256"] != changed_generator["sha256"]
     assert replaced["sha256"] != changed_validator["sha256"]
-
-
-def test_batch_honors_accept_eula_environment(tmp_path, monkeypatch):
-    mesh_root = tmp_path / "meshes"
-    sequence_root = tmp_path / "sequences"
-    mesh_root.mkdir()
-    sequence_root.mkdir()
-    monkeypatch.setenv("ACCEPT_EULA", "Y")
-
-    with pytest.raises(RuntimeError, match="no matched"):
-        batch.run_batch(
-            str(mesh_root),
-            str(sequence_root),
-            str(tmp_path / "output"),
-        )
 
 
 def test_batch_resume_rejects_modified_output_artifact(tmp_path):

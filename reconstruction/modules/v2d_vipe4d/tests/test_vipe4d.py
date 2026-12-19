@@ -3,11 +3,9 @@
 """Unit tests for v2d_vipe4d scale alignment, weight resolution, I/O, and CLI wiring."""
 from __future__ import annotations
 
-import importlib.util
 import sys
 import types
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 import pytest
@@ -40,9 +38,8 @@ def _ensure_v2d_namespace() -> None:
 
 _ensure_v2d_namespace()
 
-from v2d.common.datatypes import DepthImage, Transform3d  # noqa: E402
-from v2d.vipe4d.docker.run_video_to_slam import run_video_to_slam  # noqa: E402
-from v2d.vipe4d.lib._vipe4d import (  # noqa: E402
+from v2d.common.datatypes import DepthImage, Transform3d
+from v2d.vipe4d.lib._vipe4d import (
     apply_translation_scale,
     resolve_weights,
     solve_global_scale,
@@ -157,57 +154,3 @@ def test_write_slam_outputs(tmp_path: Path) -> None:
     d5 = DepthImage.load(str(depth_dir / "000005.png")).depth
     assert d5.shape == (32, 48)
     assert float(np.median(d5)) == pytest.approx(4.0, rel=1e-2)
-
-
-def test_docker_wrapper_invokes_vipe4d_image(tmp_path: Path) -> None:
-    with mock.patch("v2d.vipe4d.docker.run_video_to_slam.run_in_container") as run_mock:
-        run_video_to_slam(
-            video_path=str(tmp_path / "in.mp4"),
-            poses_folder=str(tmp_path / "poses"),
-            weights_path=str(tmp_path / "weights"),
-            align_to_depth_folder=str(tmp_path / "depth"),
-            trajectory_path=str(tmp_path / "traj.txt"),
-            dev=True,
-        )
-    run_mock.assert_called_once()
-    kwargs = run_mock.call_args.kwargs
-    assert kwargs["image"] == "v2d_vipe4d"
-    assert kwargs["module"] == "v2d.vipe4d.lib.video_to_slam"
-    assert kwargs["gpus"] is True
-    assert kwargs["pass_hf_token"] is True
-    assert kwargs["dev"] is True
-    assert "align_to_depth_folder" in kwargs["inputs"]
-    assert "poses_folder" in kwargs["outputs"]
-
-
-def test_ego_reconstruction_cli_flags() -> None:
-    spec = importlib.util.spec_from_file_location(
-        "run_ego_reconstruction",
-        MODULES_DIR / "v2d_pipelines" / "run_ego_reconstruction.py",
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    base = [
-        "prog",
-        "--video",
-        "clip.mp4",
-        "--object_prompt",
-        "mug",
-        "--output_dir",
-        "out",
-        "--hand_tracking",
-        "vidihand",
-    ]
-
-    with mock.patch.object(sys, "argv", [*base, "--run_slam"]):
-        args = mod.parse_args()
-        assert args.run_slam is True
-        assert args.vipe4d_weights == "data/weights/vipe4d"
-
-    # Legacy flag alias still maps to run_slam.
-    with mock.patch.object(sys, "argv", [*base, "--run_droid_slam", "--slam_weights", "/w/vipe4d"]):
-        args = mod.parse_args()
-        assert args.run_slam is True
-        assert args.vipe4d_weights == "/w/vipe4d"

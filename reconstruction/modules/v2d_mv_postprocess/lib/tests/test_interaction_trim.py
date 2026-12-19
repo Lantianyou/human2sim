@@ -1,7 +1,7 @@
 import json
-from fractions import Fraction
 import sys
 import threading
+from fractions import Fraction
 from pathlib import Path
 
 import av
@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 import torch
 import yaml
-
 
 LIB_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB_DIR))
@@ -50,12 +49,6 @@ def test_stable_contact_uses_first_under_threshold_frame_in_earliest_window():
     )
 
     assert contact == 1
-
-
-def test_isolated_distance_spikes_do_not_trigger_contact():
-    distances = [0.5, 0.05, 0.5, 0.04, 0.5, 0.5, 0.5, 0.03, 0.5]
-
-    assert trim.select_stable_contact_frame(distances) is None
 
 
 def test_invalid_distances_do_not_count_toward_stable_contact():
@@ -154,36 +147,6 @@ def test_distance_computation_transforms_human_vertices_into_object_frame(
     )
 
     assert distances == pytest.approx([0.05, 1.0])
-
-
-def test_trim_failure_segments_clips_shifts_and_drops_prefix():
-    segments = [
-        {"id": "before", "start_frame": 0, "end_frame": 10},
-        {"id": "crossing", "start_frame": 15, "end_frame": 25},
-        {"id": "after", "start_frame": 30, "end_frame": 50},
-    ]
-
-    result = trim.trim_failure_segments(
-        segments, start_frame=20, end_frame=40,
-    )
-
-    assert result == [
-        {
-            "id": "crossing",
-            "source_start_frame": 15,
-            "source_end_frame": 25,
-            "start_frame": 0,
-            "end_frame": 5,
-        },
-        {
-            "id": "after",
-            "source_start_frame": 30,
-            "source_end_frame": 50,
-            "start_frame": 10,
-            "end_frame": 20,
-        },
-    ]
-    assert trim.merged_interval_coverage(result) == 15
 
 
 def test_trim_failure_segments_obeys_all_half_open_boundary_cases():

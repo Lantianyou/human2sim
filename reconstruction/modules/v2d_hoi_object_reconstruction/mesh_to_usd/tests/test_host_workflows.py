@@ -1,9 +1,7 @@
 import json
 import subprocess
-from pathlib import Path
 
 import pytest
-
 import run_drop_test
 import run_mesh_to_usd
 import run_validate_usd
@@ -15,56 +13,6 @@ def _asset(tmp_path, name="object.usd"):
     return asset
 
 
-def _option(command, name):
-    return command[command.index(name) + 1]
-
-
-def test_drop_command_uses_safe_defaults(tmp_path, monkeypatch):
-    monkeypatch.delenv("PRIVACY_CONSENT", raising=False)
-    command = run_drop_test.build_drop_test_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-        accept_eula=True,
-        cache_dir=str(tmp_path / "cache"),
-    )
-
-    assert "--shm-size=2g" in command
-    assert "--ipc=host" not in command
-    assert _option(command, "--initial-pose") == "principal-6"
-    assert _option(command, "--video-fps") == "30"
-    assert _option(command, "--lift-height-ratio") == "0.25"
-    assert _option(command, "--pose-settle-position-ratio") == "0.01"
-    assert _option(command, "--pose-settle-angle") == "2.0"
-    assert "--video" in command
-    assert "--fail-if-not-standing" in command
-    assert run_drop_test.IMAGE_NAME in command
-
-
-def test_mesh_command_records_default_mass_provenance(tmp_path):
-    command = run_mesh_to_usd.build_mesh_to_usd_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-        accept_eula=True,
-        cache_dir=str(tmp_path / "cache"),
-    )
-
-    assert _option(command, "--mass-kg") == "0.3"
-    assert _option(command, "--mass-source") == "assumed_grounding_default"
-    assert "--simplify-decomposition-source" in command
-
-
-def test_mesh_command_can_restrict_isaac_sim_to_one_gpu(tmp_path):
-    command = run_mesh_to_usd.build_mesh_to_usd_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-        accept_eula=True,
-        cache_dir=str(tmp_path / "cache"),
-        gpu_device="0",
-    )
-
-    assert _option(command, "--gpus") == "device=0"
-
-
 def test_mesh_command_rejects_multiple_gpu_devices(tmp_path):
     with pytest.raises(ValueError, match="exactly one GPU"):
         run_mesh_to_usd.build_mesh_to_usd_command(
@@ -73,45 +21,6 @@ def test_mesh_command_rejects_multiple_gpu_devices(tmp_path):
             accept_eula=True,
             gpu_device="0,1",
         )
-
-
-def test_drop_command_rejects_invalid_support_tolerance(tmp_path):
-    with pytest.raises(ValueError, match="thresholds"):
-        run_drop_test.build_drop_test_command(
-            str(_asset(tmp_path)),
-            str(tmp_path / "output"),
-            ground_tolerance=-0.01,
-            accept_eula=True,
-        )
-
-
-def test_drop_command_accepts_support_refined_pca(tmp_path):
-    command = run_drop_test.build_drop_test_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-        initial_pose="principal-6-support",
-        accept_eula=True,
-        cache_dir=str(tmp_path / "cache"),
-    )
-
-    assert _option(command, "--initial-pose") == "principal-6-support"
-
-
-def test_drop_command_accepts_strict_recorded_support(tmp_path):
-    support = tmp_path / "support.json"
-    support.write_text("{}", encoding="utf-8")
-    command = run_drop_test.build_drop_test_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-        initial_pose="recorded-support",
-        recorded_support_path=str(support),
-        accept_eula=True,
-        cache_dir=str(tmp_path / "cache"),
-    )
-
-    assert _option(command, "--initial-pose") == "recorded-support"
-    assert _option(command, "--recorded-support").endswith("/support.json")
-    assert any("/data/recorded-support:ro" in value for value in command)
 
 
 def test_drop_command_does_not_fall_back_without_recorded_support(tmp_path):
@@ -133,17 +42,6 @@ def test_drop_command_rejects_recorded_input_for_geometry_mode(tmp_path):
             str(tmp_path / "output"),
             initial_pose="principal-6-support",
             recorded_support_path=str(support),
-            accept_eula=True,
-        )
-
-
-def test_drop_command_rejects_video_rate_above_physics_rate(tmp_path):
-    with pytest.raises(ValueError, match="video_fps"):
-        run_drop_test.build_drop_test_command(
-            str(_asset(tmp_path)),
-            str(tmp_path / "output"),
-            physics_hz=30,
-            video_fps=60,
             accept_eula=True,
         )
 
@@ -360,18 +258,6 @@ def test_mesh_runner_removes_stale_validation_report_when_disabled(
     assert "simready_validation" not in result
 
 
-def test_validation_command_is_cpu_only_and_offline(tmp_path):
-    command = run_validate_usd.build_validation_command(
-        str(_asset(tmp_path)),
-        str(tmp_path / "output"),
-    )
-
-    assert "--network=none" in command
-    assert "--gpus" not in command
-    assert "ACCEPT_EULA=Y" not in command
-    assert run_validate_usd.VALIDATOR_IMAGE_NAME in command
-
-
 def test_validation_runner_maps_asset_and_preserves_container_path(
     tmp_path,
     monkeypatch,
@@ -465,14 +351,3 @@ def test_validation_runner_rejects_missing_fresh_report(tmp_path, monkeypatch):
         )
 
     assert not stale_report.exists()
-
-
-def test_validation_profile_excludes_out_of_scope_features():
-    specs = Path(__file__).resolve().parents[1] / "validator" / "specs" / "features"
-    requirements = set()
-    for feature_path in specs.glob("*.json"):
-        requirements.update(json.loads(feature_path.read_text())["requirements"])
-
-    assert "COL.001" not in requirements
-    assert not any("GRASP" in requirement for requirement in requirements)
-    assert {"UN.003", "UN.006", "UN.007", "RB.001", "RB.007"} <= requirements

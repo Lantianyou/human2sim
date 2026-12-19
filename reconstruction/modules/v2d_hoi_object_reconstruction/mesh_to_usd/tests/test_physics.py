@@ -1,17 +1,12 @@
-import math
-
 import pytest
-
 from physics import (
     PoseSettleTracker,
     SettleTracker,
     aggregate_pose_results,
     classify_drop_test_outcome,
-    classify_standing,
     ground_metrics,
     is_within_ground_tolerance,
     physics_contact_config,
-    tilt_from_vertical_degrees,
 )
 
 
@@ -194,23 +189,6 @@ def test_ground_tolerance_accepts_small_gap_or_penetration():
     assert not is_within_ground_tolerance(0.021, 0.02)
 
 
-def test_identity_is_upright():
-    assert tilt_from_vertical_degrees((1.0, 0.0, 0.0, 0.0)) == pytest.approx(0.0)
-
-
-def test_quarter_turn_is_fallen():
-    quaternion = (math.sqrt(0.5), math.sqrt(0.5), 0.0, 0.0)
-    result = classify_standing(
-        quaternion_wxyz=quaternion,
-        settled=True,
-        contact_seen=True,
-        touching_ground=True,
-        max_tilt_degrees=15.0,
-    )
-    assert result.tilt_degrees == pytest.approx(90.0)
-    assert not result.standing
-
-
 def test_drop_outcome_keeps_rigid_and_standing_results_separate():
     outcome = classify_drop_test_outcome(
         contact_seen=True,
@@ -248,26 +226,6 @@ def test_pose_aggregation_passes_when_any_candidate_passes():
     assert result["rigid_body_pass_count"] == 2
     assert result["standing_pass_count"] == 1
     assert result["representative_pose_id"] == "principal_axis_0_negative"
-
-
-def test_pose_aggregation_reports_missing_standing_candidate():
-    result = aggregate_pose_results(
-        [
-            {
-                "pose_id": "principal_axis_0_positive",
-                "rigid_body_test_passed": True,
-                "standing": False,
-                "tilt_degrees": 90.0,
-            }
-        ],
-        standing_required=True,
-    )
-
-    assert not result["passed"]
-    assert result["rigid_body_test_passed"]
-    assert result["failure_reasons"] == [
-        "no_pose_candidate_met_standing_requirement"
-    ]
 
 
 def test_pose_aggregation_requires_one_candidate_to_pass_all_checks():

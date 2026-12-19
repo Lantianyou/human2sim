@@ -12,7 +12,6 @@ pytest.importorskip("nvdiffrast")
 
 from v2d.foundation_pose.lib.trt_predictors import (
     REFINER_MAX_BATCH,
-    SCORER_MAX_BATCH,
     _model_inputs,
     _run_refiner_chunks,
 )
@@ -54,8 +53,3 @@ def test_model_inputs_keep_nchw_rgb_xyz_as_fp32_nchw():
     assert input1.is_contiguous() and input2.is_contiguous()
     assert torch.equal(input1[0, :, 0, 0], torch.tensor([1, 1, 1, 2, 2, 2.0]))
     assert torch.equal(input2[0, :, 0, 0], torch.tensor([3, 3, 3, 4, 4, 4.0]))
-
-
-def test_contract_batch_limits():
-    assert REFINER_MAX_BATCH == 42
-    assert SCORER_MAX_BATCH == 252

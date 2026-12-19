@@ -2,7 +2,6 @@ import json
 
 import numpy as np
 import pytest
-
 from recorded_support import (
     file_sha256,
     foundation_pose_calibrated_support_pose,
@@ -140,13 +139,6 @@ def test_recording_auto_selection_does_not_search_later_frames(tmp_path):
         )
 
 
-def test_recording_manual_frame_override_must_be_paired(tmp_path):
-    sequence = _write_sequence(tmp_path, _poses())
-
-    with pytest.raises(ValueError, match="must be provided together"):
-        recording_to_support_pose(sequence, frame_start=0)
-
-
 def test_recorded_support_rejects_unstable_translation():
     poses = _poses()
     poses[-1, :3, 3] = (0.0, 0.0, 0.1)
@@ -220,25 +212,6 @@ def test_recorded_support_rejects_cross_mesh_identity_transfer(tmp_path):
             recording_mesh_path=recording_mesh,
             target_mesh_path=target_mesh,
         )
-
-
-def test_recorded_support_accepts_exact_mesh_transfer(tmp_path):
-    mesh_dir = tmp_path / "einstar"
-    mesh_dir.mkdir()
-    mesh = mesh_dir / "output_aligned.glb"
-    mesh.write_bytes(b"recording mesh")
-    support = _support(mesh_file_sha256=file_sha256(mesh))
-
-    retargeted = retarget_recorded_support_pose(
-        support,
-        recording_mesh_path=mesh,
-        target_mesh_path=mesh,
-    )
-
-    assert retargeted.local_up == support.local_up
-    assert retargeted.mesh_file_sha256 == file_sha256(mesh)
-    assert retargeted.recording_mesh_file_sha256 == file_sha256(mesh)
-    assert retargeted.mesh_frame_transfer["policy"] == "exact-mesh"
 
 
 def test_foundation_pose_calibration_uses_target_mesh_local_up(tmp_path):

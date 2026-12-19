@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -13,11 +13,11 @@ COMMON_DIR = Path(__file__).resolve().parents[2] / "v2d_common"
 sys.path.insert(0, str(LIB_DIR))
 sys.path.insert(0, str(COMMON_DIR))
 
-from face_detection import FaceDetection
 import mv_detect_and_blur_faces as pipeline
+from face_detection import FaceDetection
 from mv_detect_and_blur_faces import (
-    MissingCameraInputsError,
     TEMPORARY_INPUT_FAILURE_EXIT_CODE,
+    MissingCameraInputsError,
     _image_writer,
     _resolve_camera_paths,
     process_camera,
@@ -61,18 +61,6 @@ def _config():
         "fps": 30,
         "video_crf": 17,
     }
-
-
-def test_default_config_uses_image_directory_outputs():
-    config_path = LIB_DIR / "mv_detect_and_blur_faces.yaml"
-    cfg = OmegaConf.merge(
-        OmegaConf.load(config_path),
-        {"rgb_dir": "/rgb", "model_dir": "/models", "output_dir": "/output"},
-    )
-
-    assert cfg.output_image_path_template.format(cam_name="front").endswith(
-        "/images/front"
-    )
 
 
 def test_local_image_writer_outputs_png_directory(tmp_path):

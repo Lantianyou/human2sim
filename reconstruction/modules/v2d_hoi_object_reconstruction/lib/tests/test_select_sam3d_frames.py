@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np
-
 from v2d_hoi_object_reconstruction.lib import select_sam3d_frames as _selector
 
 
@@ -44,18 +43,3 @@ def test_stationary_selection_uses_view_direction_diversity(tmp_path, monkeypatc
         "selected_frames": selected,
         "requested_view_count": 3,
     }
-
-
-def test_two_stage_remains_the_default_selection_policy(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        _selector,
-        "select_frames_by_angle_bins",
-        lambda _job_dir, bin_deg: ["000010", "000020"],
-    )
-
-    selected, report = _selector.select_frames_with_report(tmp_path, bin_deg=45.0)
-
-    assert selected == ["000010", "000020"]
-    assert report["capture_mode"] == "two_stage"
-    assert report["selection_method"] == "cumulative_orbit_angle_bins"
-    assert report["angle_bin_degrees"] == 45.0

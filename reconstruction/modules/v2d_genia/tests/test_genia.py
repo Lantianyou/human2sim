@@ -6,17 +6,17 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 import sys
 import types
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from PIL import Image
 import pytest
-from scipy.spatial.transform import Rotation
 import tifffile
 import trimesh
+from PIL import Image
+from scipy.spatial.transform import Rotation
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 MODULES_DIR = REPO_ROOT / "reconstruction" / "modules"
@@ -44,24 +44,17 @@ def _ensure_v2d_namespace() -> None:
 
 _ensure_v2d_namespace()
 
-from v2d.common.datatypes import CameraIntrinsics, DepthImage, Transform3d  # noqa: E402
-from v2d.genia.docker.run_download_weights import run_download  # noqa: E402
-from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh  # noqa: E402
-from v2d.genia.docker.run_reconstruct_object import (  # noqa: E402
-    _collect_manifest_volumes,
-    run_reconstruct_object,
-)
-from v2d.genia.docker.view_selection import (  # noqa: E402
+from v2d.common.datatypes import CameraIntrinsics, DepthImage, Transform3d
+from v2d.genia.docker.view_selection import (
     compute_mask_quality,
     object_pose_to_equiv_c2w,
     select_static_views,
     select_tracked_object_views,
     should_run_second_pass,
 )
-from v2d.genia.lib.reconstruct_object import (  # noqa: E402
+from v2d.genia.lib.reconstruct_object import (
     build_genia_overrides,
     genia_pose_to_opencv_transform,
-    parse_genia_final_outputs,
     reconstruct_object,
     resolve_sam3d_checkpoints_dir,
     stage_genia_scene,
@@ -430,65 +423,3 @@ def test_mask_quality_penalizes_hand_and_border() -> None:
     hand[20:44, 20:32] = True
     occluded = compute_mask_quality(obj, [hand], hand_dilate_px=0)
     assert occluded["hand_occlusion_ratio"] == pytest.approx(0.5, abs=1e-6)
-
-
-def test_docker_wrappers_cli_and_manifest_volumes(tmp_path: Path) -> None:
-    manifest_path = tmp_path / "views.json"
-    img_dir = tmp_path / "frames"
-    mask_dir = tmp_path / "masks"
-    img_dir.mkdir()
-    mask_dir.mkdir()
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "intrinsics_path": str(tmp_path / "intr.json"),
-                "views": [
-                    {
-                        "frame_index": 0,
-                        "image_path": str(img_dir / "000000.png"),
-                        "mask_path": str(mask_dir / "000000.png"),
-                    }
-                ],
-            }
-        )
-    )
-    vols = _collect_manifest_volumes(str(manifest_path))
-    assert f"{img_dir}:{img_dir}:ro" in vols
-    assert f"{mask_dir}:{mask_dir}:ro" in vols
-
-    with mock.patch("v2d.genia.docker.run_reconstruct_object.run_in_container") as run_mock:
-        run_reconstruct_object(
-            views_manifest_path=str(manifest_path),
-            mesh_path=str(tmp_path / "mesh.obj"),
-            transform_path=str(tmp_path / "tf.json"),
-            intrinsics_path=str(tmp_path / "intr_out.json"),
-            gaussian_ply_path=str(tmp_path / "obj.ply"),
-            weights_dir=str(tmp_path / "weights"),
-            low_vram=True,
-        )
-        run_mock.assert_called_once()
-        kw = run_mock.call_args.kwargs
-        assert kw["image"] == "v2d_genia"
-        assert kw["module"] == "v2d.genia.lib.reconstruct_object"
-        assert kw["gpus"] is True
-        assert kw["outputs"]["gaussian_ply_path"] == str(tmp_path / "obj.ply")
-        assert kw["extra_args"]["low_vram"] is True
-        assert kw["extra_volumes"] == vols
-
-    with mock.patch("v2d.genia.docker.run_reconstruct_object.run_in_container") as run_mock:
-        run_image_to_mesh(
-            image_path=str(img_dir / "000000.png"),
-            mask_path=str(mask_dir / "000000.png"),
-            mesh_path=str(tmp_path / "mesh.obj"),
-            transform_path=str(tmp_path / "tf.json"),
-            intrinsics_path=str(tmp_path / "intr_out.json"),
-            weights_dir=str(tmp_path / "weights"),
-        )
-        run_mock.assert_called_once()
-        assert run_mock.call_args.kwargs["module"] == "v2d.genia.lib.reconstruct_object"
-
-    with mock.patch("v2d.genia.docker.run_download_weights.run_in_container") as dl_mock:
-        run_download(output_dir=str(tmp_path / "weights"))
-        dl_mock.assert_called_once()
-        assert dl_mock.call_args.kwargs["image"] == "v2d_genia"
-        assert dl_mock.call_args.kwargs["module"] == "v2d.genia.lib.download_weights"

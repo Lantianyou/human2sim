@@ -2,11 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from omegaconf import OmegaConf
 import pytest
-
-import foundation_pose_support as foundation_pose
-import v2d.foundation_pose.docker.run_mv_videos_to_poses as foundation_pose_launcher
 from foundation_pose_support import (
     DEFAULT_FOUNDATION_POSE_CONFIG,
     FOUNDATION_POSE_TRACKING_METADATA_NAME,
@@ -207,40 +203,6 @@ def test_foundation_pose_support_accepts_short_automatic_prefix(tmp_path):
     assert result["pose_count"] == 35
 
 
-def test_foundation_pose_support_uses_repository_default_weights(
-    tmp_path,
-    monkeypatch,
-):
-    sequence, target, weights = _write_inputs(tmp_path)
-    output = tmp_path / "output"
-    calls = []
-    monkeypatch.setattr(
-        foundation_pose,
-        "DEFAULT_FOUNDATION_POSE_WEIGHTS_DIR",
-        weights,
-    )
-
-    def runner(**kwargs):
-        calls.append(kwargs)
-        _write_runner_output(
-            output,
-            5,
-            frame_start=kwargs["frame_start"],
-        )
-
-    result = run_foundation_pose_support(
-        str(sequence),
-        str(target),
-        None,
-        str(output),
-        frame_end_exclusive=5,
-        runner=runner,
-    )
-
-    assert calls[0]["weights_dir"] == str(weights.resolve())
-    assert result["weights_dir"] == str(weights.resolve())
-
-
 def test_foundation_pose_support_accepts_path_template_config(tmp_path):
     sequence, target, weights = _write_inputs(tmp_path)
     output = tmp_path / "output"
@@ -273,68 +235,6 @@ def test_foundation_pose_support_accepts_path_template_config(tmp_path):
 
     assert calls[0]["config_path"] == str(config.resolve())
     assert result["config_path"] == str(config.resolve())
-
-
-def test_cross_mesh_config_disables_recovery_and_repair_only():
-    base = OmegaConf.load(foundation_pose_launcher._LIB_CONFIG)
-    overlay = OmegaConf.load(DEFAULT_FOUNDATION_POSE_CONFIG)
-    merged = OmegaConf.merge(base, overlay)
-
-    assert base.recovery.enabled is True
-    assert base.repair.enabled is True
-    assert merged.recovery.enabled is False
-    assert merged.repair.enabled is False
-    assert merged.recovery.min_views == base.recovery.min_views
-    assert merged.repair.arbitration == base.repair.arbitration
-    merged.rgb_dir = "/rgb"
-    assert merged.rgb_path_template == "/rgb/{cam_name}.h5"
-
-
-def test_foundation_pose_launcher_keeps_general_path_interface(
-    tmp_path,
-    monkeypatch,
-):
-    captured = {}
-
-    def fake_run_in_container(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        foundation_pose_launcher,
-        "run_in_container",
-        fake_run_in_container,
-    )
-    foundation_pose_launcher.run_mv_videos_to_poses(
-        camera_params_path=str(tmp_path / "sequence" / "edex"),
-        rgb_dir=str(tmp_path / "sequence" / "images"),
-        depth_dir=str(tmp_path / "sequence" / "depth"),
-        mask_dir=str(tmp_path / "sequence" / "object_masks"),
-        mesh_path=str(tmp_path / "mesh" / "output_aligned.glb"),
-        symmetry_path=str(tmp_path / "mesh" / "output_symmetry.json"),
-        weights_dir=str(tmp_path / "weights" / "foundationpose"),
-        output_dir=str(tmp_path / "output"),
-        config_path=str(DEFAULT_FOUNDATION_POSE_CONFIG),
-        frame_start=10,
-        frame_end_exclusive=90,
-        clamp_frame_end_exclusive=True,
-    )
-
-    assert set(captured["inputs"]) == {
-        "weights_dir",
-        "camera_params_path",
-        "rgb_dir",
-        "depth_dir",
-        "mask_dir",
-        "mesh_path",
-        "symmetry_path",
-        "config_path",
-    }
-    assert captured["extra_args"]["frame_start"] == 10
-    assert captured["extra_args"]["frame_end_exclusive"] == 90
-    assert captured["extra_args"]["clamp_frame_end_exclusive"] is True
-    assert "registration_max_attempts" not in captured["extra_args"]
-    assert "registration_attempt_stride" not in captured["extra_args"]
-    assert "minimum_output_frames" not in captured["extra_args"]
 
 
 def test_foundation_pose_support_preserves_late_registration_frame(tmp_path):

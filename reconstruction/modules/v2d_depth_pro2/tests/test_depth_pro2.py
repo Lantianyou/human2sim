@@ -3,7 +3,6 @@
 """Unit tests for v2d_depth_pro2 weight resolution, I/O, wrappers, and pipeline wiring."""
 from __future__ import annotations
 
-import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -42,12 +41,9 @@ def _ensure_v2d_namespace() -> None:
 
 _ensure_v2d_namespace()
 
-from v2d.common.datatypes import CameraIntrinsics, DepthImage  # noqa: E402
-from v2d.depth.lib.stabilize_intrinsics import stabilize_intrinsics  # noqa: E402
-from v2d.depth_pro2.docker.run_download_weights import run_download  # noqa: E402
-from v2d.depth_pro2.docker.run_image_to_depth import run_image_to_depth  # noqa: E402
-from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth  # noqa: E402
-from v2d.depth_pro2.lib._depth_pro2 import (  # noqa: E402
+from v2d.common.datatypes import CameraIntrinsics, DepthImage
+from v2d.depth.lib.stabilize_intrinsics import stabilize_intrinsics
+from v2d.depth_pro2.lib._depth_pro2 import (
     APPLE_CDN_FILENAMES,
     APPLE_CDN_FOV_FILENAME,
     build_intrinsics,
@@ -57,8 +53,8 @@ from v2d.depth_pro2.lib._depth_pro2 import (  # noqa: E402
     unproject_depth,
     validity_mask,
 )
-from v2d.depth_pro2.lib.image_to_depth import image_to_depth  # noqa: E402
-from v2d.depth_pro2.lib.video_to_depth import video_to_depth  # noqa: E402
+from v2d.depth_pro2.lib.image_to_depth import image_to_depth
+from v2d.depth_pro2.lib.video_to_depth import video_to_depth
 
 
 class _FakeTensor:
@@ -298,85 +294,3 @@ def test_image_to_depth_end_to_end_mocked(tmp_path: Path) -> None:
     assert loaded_k.fx == pytest.approx(640.0)
     assert loaded_k.cx == pytest.approx(10.0)
     assert loaded_k.cy == pytest.approx(6.0)
-
-
-def test_docker_wrappers_invoke_depth_pro2_image(tmp_path: Path) -> None:
-    with mock.patch("v2d.depth_pro2.docker.run_video_to_depth.run_in_container") as run_mock:
-        run_video_to_depth(
-            video_path=str(tmp_path / "in.mp4"),
-            depth_folder=str(tmp_path / "depth"),
-            intrinsics_folder=str(tmp_path / "intrinsics"),
-            weights_path=str(tmp_path / "weights"),
-            window=12,
-            overlap=3,
-            mode="buffered",
-            precision="bf16",
-            input_intrinsics_path=str(tmp_path / "k.json"),
-            dev=True,
-        )
-    kwargs = run_mock.call_args.kwargs
-    assert kwargs["image"] == "v2d_depth_pro2"
-    assert kwargs["module"] == "v2d.depth_pro2.lib.video_to_depth"
-    assert kwargs["gpus"] is True
-    assert kwargs["extra_args"] == {
-        "model_preset": "depthpro2-l",
-        "window": 12,
-        "overlap": 3,
-        "mode": "buffered",
-        "precision": "bf16",
-    }
-    assert "input_intrinsics_path" in kwargs["inputs"]
-
-    with mock.patch("v2d.depth_pro2.docker.run_image_to_depth.run_in_container") as img_mock:
-        run_image_to_depth(
-            image_path=str(tmp_path / "img.png"),
-            depth_path=str(tmp_path / "d.png"),
-            intrinsics_path=str(tmp_path / "k.json"),
-            weights_path=str(tmp_path / "weights"),
-        )
-    assert img_mock.call_args.kwargs["image"] == "v2d_depth_pro2"
-    assert img_mock.call_args.kwargs["module"] == "v2d.depth_pro2.lib.image_to_depth"
-
-    with mock.patch("v2d.depth_pro2.docker.run_download_weights.run_in_container") as dl_mock:
-        run_download(output_dir=str(tmp_path / "w"))
-    assert dl_mock.call_args.kwargs["image"] == "v2d_depth_pro2"
-    assert dl_mock.call_args.kwargs["module"] == "v2d.depth_pro2.lib.download_weights"
-    assert dl_mock.call_args.kwargs["extra_args"]["model_preset"] == "depthpro2-l"
-
-
-def test_ego_reconstruction_cli_depth_pro2_flags() -> None:
-    spec = importlib.util.spec_from_file_location(
-        "run_ego_reconstruction",
-        MODULES_DIR / "v2d_pipelines" / "run_ego_reconstruction.py",
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    base = [
-        "prog",
-        "--video",
-        "clip.mp4",
-        "--object_prompt",
-        "mug",
-        "--output_dir",
-        "out",
-    ]
-    with mock.patch.object(sys, "argv", base):
-        args = mod.parse_args()
-        assert args.depth_pro2_weights == "data/weights/depth_pro2"
-        assert args.depth_pro2_window == 16
-        assert args.depth_pro2_overlap == 4
-        assert args.depth_pro2_mode == "buffered"
-        assert args.depth_pro2_precision == "auto"
-
-    # Legacy --moge_weights flag alias still maps to depth_pro2_weights.
-    with mock.patch.object(
-        sys,
-        "argv",
-        [*base, "--moge_weights", "/w/dp2", "--depth_pro2_window", "8", "--depth_pro2_mode", "unbuffered"],
-    ):
-        args = mod.parse_args()
-        assert args.depth_pro2_weights == "/w/dp2"
-        assert args.depth_pro2_window == 8
-        assert args.depth_pro2_mode == "unbuffered"

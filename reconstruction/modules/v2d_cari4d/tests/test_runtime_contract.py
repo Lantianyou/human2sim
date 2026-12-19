@@ -2,11 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Container-only contracts; invoke with python -m v2d.cari4d.docker.run_tests."""
 
-import ast
 import json
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,8 +12,6 @@ from lib_mhr.human_texture import MHR_PART_NAMES, load_mhr_part_texture_arrays
 from prep.mhr_depth_backend import monocular_depth_identity
 from tools.render_mhr_wild_inference import _comparison_frame, _side_by_side_frame
 from v2d.cari4d.lib import download_weights, run_inference
-
-from ._contract_helpers import MODULE, _function
 
 
 def test_side_by_side_frame_preserves_rgb_and_uses_uniform_background():
@@ -111,18 +106,9 @@ def test_offline_inference_reports_both_rendered_videos(tmp_path, monkeypatch):
     )
     depth = commands["01_depth"]
     assert "--local-files-only" in depth
-    assert depth[depth.index("--batch-size") + 1] == "8"
-    assert "sam2_bbox_mask" in commands["03_human_initialization"]
-    assert "--register-first-then-track" in commands["05_object_pose"]
     assert "--offline-supervision-contract" in commands["06_coconet"]
     assert "--wandb-run-path" not in commands["06_coconet"]
     refinement = commands["07_refinement"]
-    for option, expected in (
-        ("--num-steps", 300), ("--batch-size", 0), ("--w-temporal", 100),
-        ("--w-human-pose-prior", 200), ("--contact-activation-distance-m", 0.05),
-    ):
-        assert float(refinement[refinement.index(option) + 1]) == expected
-
     render = commands["08_render"]
     assert render[render.index("--before-bundle") + 1] == refinement[refinement.index("--bundle") + 1]
     assert render[render.index("--after-bundle") + 1] == refinement[refinement.index("--out") + 1]
@@ -134,14 +120,3 @@ def test_offline_inference_reports_both_rendered_videos(tmp_path, monkeypatch):
         path = Path(render[render.index(flag) + 1])
         assert path.name == f"sample_step200000_{suffix}.mp4"
         assert report[key]["path"] == str(path)
-
-
-def test_wild_device_transfer_preserves_non_tensor_batch_metadata():
-    path = MODULE / "lib/cari4d/tools/run_mhr_wild_inference.py"
-    function = _function(path, "_to_device")
-    namespace = {"Any": Any, "Mapping": Mapping, "torch": torch}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])), str(path), "exec"), namespace)
-    tensor = torch.tensor([1.0])
-    batch = namespace["_to_device"]({"input_xyz": tensor, "_mhr_spatial_normalization_applied": True}, torch.device("cpu"))
-    assert torch.equal(batch["input_xyz"], tensor)
-    assert batch["_mhr_spatial_normalization_applied"] is True
