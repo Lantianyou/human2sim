@@ -142,7 +142,9 @@ export interface DatasetV2Manifest {
     rollouts?: Array<{ id: string; name: string; path: string }>;
   };
   quality?: Partial<QualityMetricsSummary>;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> & {
+    hand_meshes?: Partial<Record<'left' | 'right', { vertices: string; faces: string }>>;
+  };
 }
 
 export interface GaussianSplatData {
@@ -211,7 +213,15 @@ export interface DepthPointCloudBuffer {
   counts: Uint32Array;
 }
 
+export interface HandMeshTrack {
+  /** Frame-major, world-space XYZ in Three.js coordinates. */
+  positions: Float32Array;
+  vertexCount: number;
+  indices: Uint32Array;
+}
+
 export interface TrajectoryBuffers {
+  handMeshes?: Partial<Record<'left' | 'right', HandMeshTrack>>;
   numFrames: number;
   fps: number;
   /** Camera-to-world 4x4 column-major Three.js matrices: length = numFrames * 16 */

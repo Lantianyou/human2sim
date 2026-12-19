@@ -30,3 +30,23 @@ npm run build
 ```
 
 Drop any `.h2s` Scene Dataset v2 folder, legacy `result_slam_gravity_aligned/` bundle, or individual `.spz` / `.ply` / `.glb` file onto the window (or click **Open Folder**).
+
+## Replay fidelity and existing exports
+
+Run the egocentric reconstruction command again with the original output directory and cached inputs to refresh an older export. Keep the source Gaussian Wrapping PLY and both GenIA pass directories. An existing SPZ cannot recover discarded filter widths, and a GLB generated from OBJ cannot restore missing native materials.
+
+If the result bundle already contains the aligned visuals and the original scene PLY, you can convert it directly in the reconstruction Python environment.
+
+```python
+from v2d_dataset import legacy_bundle_to_h2s
+
+legacy_bundle_to_h2s(
+    "result_slam_gravity_aligned",
+    "replay.h2s",
+    mano_assets_root="data/weights/hand",
+)
+```
+
+- The exporter uses the configured MANO root (or `--threejs_mano_assets_root`) and a local `MANO_RIGHT.pkl`. Only use trusted model files. The package contains the posed surfaces, with no model weights. Each hand adds about 9 KiB per frame for a 778-vertex mesh. The viewer also reads existing Zstandard Parquet tracks.
+- In `dataset.json`, `metadata.hand_meshes.<side>` references world-space float32 vertices of shape `(frames, vertices, 3)` and shared int32 triangle indices of shape `(faces, 3)`. The hand track's validity mask controls visibility. Without a surface, the viewer uses an approximate skeleton driven by the 15 joint rotations. Heatmap mode keeps its joint markers.
+- Gaussian Wrapping's optional `filter_3D` is folded into scales and opacity during PLY conversion. To check object alignment, switch between the native GLB and Object 3DGS at the same frame. Both assets should follow the tracked mesh. Legacy bundles use `mesh.glb` and `mesh.gaussians_ply` in the manifest, with a fallback to the older top-level `object_gaussians` path.

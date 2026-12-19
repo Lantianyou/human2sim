@@ -272,29 +272,43 @@ export class PlaybackController {
   ): boolean {
     if (!this.buffers) return false;
     const src = side === 'left' ? this.buffers.leftHandJoints : this.buffers.rightHandJoints;
+    return this.sampleHandPositions(side, src, 63, out63, frameFloat);
+  }
+
+  sampleHandVertices(
+    side: 'left' | 'right',
+    out: Float32Array,
+    frameFloat = this.frameFloat,
+  ): boolean {
+    const mesh = this.buffers?.handMeshes?.[side];
+    if (!mesh) return false;
+    return this.sampleHandPositions(side, mesh.positions, mesh.vertexCount * 3, out, frameFloat);
+  }
+
+  private sampleHandPositions(
+    side: 'left' | 'right',
+    src: Float32Array,
+    stride: number,
+    out: Float32Array,
+    frameFloat: number,
+  ): boolean {
+    if (!this.buffers) return false;
     const valid = side === 'left' ? this.buffers.leftHandValid : this.buffers.rightHandValid;
     const n = this.buffers.numFrames;
-    if (n === 0 || src.length < 63) return false;
-
-    const clamped = Math.min(n - 1, Math.max(0, frameFloat));
-    const i0 = Math.floor(clamped);
-    const i1 = Math.min(n - 1, i0 + 1);
-    if (valid[i0] === 0 && valid[i1] === 0) return false;
-
-    const alpha = clamped - i0;
-    const o0 = i0 * 63;
-    const o1 = i1 * 63;
-    const useInterp = alpha >= 1e-4 && i0 !== i1 && valid[i0] !== 0 && valid[i1] !== 0;
-
-    if (!useInterp) {
-      const base = valid[i0] !== 0 ? o0 : o1;
-      for (let k = 0; k < 63; k++) out63[k] = src[base + k];
-      return true;
-    }
-
-    const inv = 1 - alpha;
-    for (let k = 0; k < 63; k++) {
-      out63[k] = src[o0 + k] * inv + src[o1 + k] * alpha;
+    if (!n || src.length < n * stride || out.length < stride) return false;
+    const frame = Math.min(n - 1, Math.max(0, frameFloat));
+    const i = Math.floor(frame);
+    if (!valid[i]) return false;
+    const offset = i * stride;
+    // Hold the last observed pose until a gap starts. Never interpolate with
+    // zero-filled missing frames or reveal a future observation early.
+    const alpha = valid[i + 1] ? frame - i : 0;
+    if (alpha === 0) {
+      for (let k = 0; k < stride; k++) out[k] = src[offset + k];
+    } else {
+      for (let k = 0; k < stride; k++) {
+        out[k] = src[offset + k] * (1 - alpha) + src[offset + stride + k] * alpha;
+      }
     }
     return true;
   }

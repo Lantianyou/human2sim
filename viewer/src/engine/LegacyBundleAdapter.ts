@@ -171,7 +171,9 @@ export async function loadLegacyBundle(
       rigidRowMajorToThreeMatrix(row16, worldUp, tmpMat);
       leftHandWristMatrices.set(tmpMat.elements, f * 16);
       leftHandValid[f] = 1;
-      buildArticulatedHandJoints(tmpMat, 'left', 0.35, leftHandJoints, f * 63);
+      buildArticulatedHandJoints(tmpMat, 'left', 0.35, leftHandJoints, f * 63,
+        npz.hand_left_finger_pose?.data.subarray(f * 45, (f + 1) * 45),
+        npz.hand_left_scale?.data[f]);
     } else {
       tmpMat.identity();
       leftHandWristMatrices.set(tmpMat.elements, f * 16);
@@ -184,7 +186,9 @@ export async function loadLegacyBundle(
       rigidRowMajorToThreeMatrix(row16, worldUp, tmpMat);
       rightHandWristMatrices.set(tmpMat.elements, f * 16);
       rightHandValid[f] = 1;
-      buildArticulatedHandJoints(tmpMat, 'right', 0.45, rightHandJoints, f * 63);
+      buildArticulatedHandJoints(tmpMat, 'right', 0.45, rightHandJoints, f * 63,
+        npz.hand_right_finger_pose?.data.subarray(f * 45, (f + 1) * 45),
+        npz.hand_right_scale?.data[f]);
     } else {
       tmpMat.identity();
       rightHandWristMatrices.set(tmpMat.elements, f * 16);

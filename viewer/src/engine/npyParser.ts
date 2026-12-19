@@ -53,8 +53,12 @@ export function parseNpy(buffer: ArrayBuffer | Uint8Array): NpyArray {
 
   const count = shape.reduce((acc, d) => acc * d, 1);
   const dataOffset = headerStart + headerLen;
-  const rawSlice = bytes.slice(dataOffset);
-  const dv = new DataView(rawSlice.buffer);
+  const rawSlice = bytes.subarray(dataOffset);
+  const dv = new DataView(rawSlice.buffer, rawSlice.byteOffset, rawSlice.byteLength);
+  const elementBytes = Number(dtype.slice(2));
+  if (!Number.isSafeInteger(count) || count < 0 || count * elementBytes > rawSlice.byteLength) {
+    throw new Error('Invalid or truncated NPY payload');
+  }
   const littleEndian = !dtype.startsWith('>');
 
   if (dtype.endsWith('f4')) {
