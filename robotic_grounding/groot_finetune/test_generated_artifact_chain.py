@@ -8,9 +8,10 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import cv2
 import h5py
 import numpy as np
 import onnxruntime as ort
@@ -20,6 +21,7 @@ import torch
 
 from groot_finetune.contracts import VEGA_SHARPA_JOINT
 from groot_finetune.convert_to_gr00t import convert, images_to_video
+from groot_finetune.replay_export import load_replay_export
 from groot_finetune.source_policy import OnnxSourcePolicy
 from groot_finetune.task_profile import (
     LiftHoldEvaluator,
@@ -81,21 +83,22 @@ class GeneratedEpisode:
 
 
 def _episode(index: int, *, frames: int, source_success: bool) -> GeneratedEpisode:
-    timeline = np.arange(frames, dtype=np.float32)[:, None]
+    timeline: np.ndarray = np.arange(frames, dtype=np.float32)[:, None]
     arm = index * 10_000.0 + timeline * 100.0 + np.arange(14, dtype=np.float32)
     finger = index * 20_000.0 + timeline * 100.0 + np.arange(44, dtype=np.float32)
     actions = index * 30_000.0 + timeline * 100.0 + np.arange(58, dtype=np.float32)
-    object_pose = np.zeros((frames, 1, 7), dtype=np.float32)
+    object_pose: np.ndarray = np.zeros((frames, 1, 7), dtype=np.float32)
     object_pose[:, 0, 2] = 0.2 + timeline[:, 0] * 0.001
     object_pose[:, 0, 3] = 1.0
     cameras: dict[str, np.ndarray] = {}
     for camera_index, camera in enumerate(VEGA_SHARPA_JOINT.cameras):
-        images = np.empty((frames, HEIGHT, WIDTH, 3), dtype=np.uint8)
+        images: np.ndarray = np.empty((frames, HEIGHT, WIDTH, 3), dtype=np.uint8)
         for frame in range(frames):
-            value = (camera_index * 60 + index * 20 + frame) % 256
-            images[frame, ..., 0] = value
-            images[frame, ..., 1] = (value + 17) % 256
-            images[frame, ..., 2] = (value + 31) % 256
+            images[frame] = (
+                32 + 80 * camera_index,
+                50 + index * 70,
+                20 + (frame * 53) % 200,
+            )
         cameras[camera.observation_term] = images
     return GeneratedEpisode(
         index=index,
@@ -135,7 +138,7 @@ def _write_source(root: Path, episodes: tuple[GeneratedEpisode, ...]) -> Path:
     for episode in episodes:
         np.savez_compressed(
             root / f"episode_{episode.index:06d}.npz",
-            joint_pos=episode.actions,
+            joint_pos=episode.state,
             action_target=episode.actions,
             object_pose=episode.object_pose,
             source_success=np.asarray(episode.source_success),
@@ -203,35 +206,36 @@ def _run_audit(root: Path, *, check: bool = True) -> subprocess.CompletedProcess
 
 def test_released_onnx_contract_and_batching() -> None:
     """The committed expert must be materialized and serve the released action width."""
-    prefix = POLICY.read_bytes()[:64]
-    assert not prefix.startswith(b"version https://git-lfs.github.com/spec/v1")
-    assert POLICY.stat().st_size > 1_000_000
-
     session = ort.InferenceSession(str(POLICY), providers=["CPUExecutionProvider"])
-    inputs = session.get_inputs()
-    outputs = session.get_outputs()
-    assert len(inputs) == 1
-    assert inputs[0].type == "tensor(float)"
-    assert len(inputs[0].shape) == 2
-    assert inputs[0].shape[-1] == 445
-    action_output = next(
-        (output for output in outputs if output.name == "actions"), outputs[0]
-    )
-    assert action_output.type == "tensor(float)"
-    assert len(action_output.shape) == 2
-    assert action_output.shape[-1] == VEGA_SHARPA_JOINT.action_dim
-
+    (input_spec,) = session.get_inputs()
     policy = OnnxSourcePolicy(session, device="cpu")
-    rng = np.random.default_rng(20260818)
-    observations = torch.from_numpy(
-        rng.uniform(-0.05, 0.05, size=(3, 445)).astype(np.float32)
+    batch = np.random.default_rng(42).uniform(-0.05, 0.05, (3, 445)).astype(np.float32)
+    # Use the actual single-row expert as the oracle for batching and row order.
+    expected = np.concatenate(
+        [session.run(["actions"], {input_spec.name: row[None]})[0] for row in batch]
     )
-    first = policy({"policy": observations})
-    second = policy({"policy": observations})
-    assert first.shape == (3, VEGA_SHARPA_JOINT.action_dim)
-    assert first.dtype == torch.float32
-    assert torch.isfinite(first).all()
-    torch.testing.assert_close(first, second, rtol=1e-5, atol=1e-6)
+    actual = policy({"critic": torch.zeros(3, 7), "policy": torch.from_numpy(batch)})
+    assert actual.shape == (3, VEGA_SHARPA_JOINT.action_dim)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, torch.from_numpy(expected), rtol=1e-5, atol=1e-6)
+
+
+def _check_video(path: Path, expected: np.ndarray) -> None:
+    reader = cv2.VideoCapture(str(path))
+    try:
+        for index, rgb in enumerate(expected):
+            ok, bgr = reader.read()
+            assert ok, (path, index)
+            # Allow chroma quantization but detect swapped views, channels or timesteps.
+            np.testing.assert_allclose(
+                bgr[..., ::-1].mean(axis=(0, 1)),
+                rgb[0, 0],
+                atol=8,
+                err_msg=f"{path} frame {index}",
+            )
+        assert not reader.read()[0]
+    finally:
+        reader.release()
 
 
 def test_generated_artifact_chain(tmp_path: Path) -> None:
@@ -254,17 +258,17 @@ def test_generated_artifact_chain(tmp_path: Path) -> None:
         "--expected-frames",
         str(FRAMES),
     )
-    selected_manifest = json.loads(
-        (tmp_path / "selected/manifest.json").read_text(encoding="utf-8")
+    replay = load_replay_export(
+        tmp_path / "selected", VEGA_SHARPA_JOINT, ("generated_object",)
     )
-    assert selected_manifest["source_successful_episode_count"] == 2
-    assert [Path(item["source"]).name for item in selected_manifest["selected"]] == [
-        "episode_000000.npz",
-        "episode_000002.npz",
-    ]
-
     selected_episodes = (episodes[0], episodes[2])
-    recording = _write_recording(tmp_path / "recording/data.h5", selected_episodes)
+    # Keep simulator observations synthetic, feed the actual selected actions to conversion.
+    recordings = []
+    for original, rollout in zip(selected_episodes, replay.episodes, strict=True):
+        np.testing.assert_array_equal(rollout.joint_pos, original.state)
+        np.testing.assert_array_equal(rollout.object_pose, original.object_pose)
+        recordings.append(replace(original, actions=rollout.action_target))
+    recording = _write_recording(tmp_path / "recording/data.h5", tuple(recordings))
     profile_path = tmp_path / "task_profile.json"
     write_task_profile(profile_path, PROFILE)
     dataset = tmp_path / "gr00t_dataset"
@@ -288,6 +292,14 @@ def test_generated_artifact_chain(tmp_path: Path) -> None:
     for episode_index, (path, episode) in enumerate(
         zip(parquet_paths, selected_episodes, strict=True)
     ):
+        for camera in VEGA_SHARPA_JOINT.cameras:
+            video = (
+                dataset
+                / "videos/chunk-000"
+                / f"observation.images.{camera.key}"
+                / path.with_suffix(".mp4").name
+            )
+            _check_video(video, episode.cameras[camera.observation_term])
         table = pq.read_table(path).to_pydict()
         np.testing.assert_allclose(
             np.asarray(table["observation.state"], dtype=np.float32), episode.state
@@ -371,6 +383,13 @@ def test_hdf5_audit_rejects_semantic_corruption(
             demo["obs"].create_dataset("debug_scalar", data=np.float32(1.0))
         else:  # pragma: no cover - parametrization controls this value
             raise AssertionError(mutation)
+
+    if (
+        mutation != "scalar_observation"
+    ):  # Extra diagnostics are outside the converter's modalities.
+        with pytest.raises(ValueError):
+            convert(recording, tmp_path / "bad", VEGA_SHARPA_JOINT, PROFILE)
+        assert not (tmp_path / "bad").exists()
 
     audit = Audit()
     audit_hdf5(
