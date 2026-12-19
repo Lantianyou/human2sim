@@ -386,8 +386,27 @@ def _skip_binary_element(
     return pos
 
 
+def _bake_filter_3d(scales: np.ndarray, logits: np.ndarray, widths: np.ndarray) -> None:
+    """Bake Gaussian Wrapping's linear 3D Mip widths into log-scales and opacity logits."""
+    if not np.isfinite(widths).all() or np.any(widths < 0):
+        raise ValueError("filter_3D must contain finite, non-negative widths")
+    # Bound temporary storage for multi-million-splat scenes. Zero width is a no-op.
+    for start in range(0, len(widths), 131072):
+        idx = np.flatnonzero(widths[start : start + 131072] > 0) + start
+        if not idx.size:
+            continue
+        log_width = np.log(widths[idx, None].astype(np.float64))
+        # s' = sqrt(s² + f²). The sum of log(s'/s) is the log volume ratio.
+        growth = 0.5 * np.logaddexp(0.0, 2.0 * (log_width - scales[idx]))
+        scales[idx] += growth
+        volume = growth.sum(axis=1)
+        # alpha' = sigmoid(logit) * exp(-volume), evaluated without saturating alpha.
+        with np.errstate(divide="ignore"):
+            logits[idx] = -volume - np.logaddexp(-logits[idx], np.log(-np.expm1(-volume)))
+
+
 def read_gaussian_ply(path: str | Path) -> GaussianCloud:
-    """Read a standard 3DGS PLY file (binary or ASCII) into a ``GaussianCloud``."""
+    """Read rendered Gaussian parameters, consuming any Gaussian Wrapping filter_3D once."""
     ply_path = Path(path)
     with ply_path.open("rb") as f:
         header_lines: list[bytes] = []
@@ -459,6 +478,8 @@ def read_gaussian_ply(path: str | Path) -> GaussianCloud:
         axis=-1,
     )
     opacities = _get("opacity", 2.0)
+    if "filter_3D" in prop_set:
+        _bake_filter_3d(scales, opacities, _get("filter_3D", 0.0))
 
     if {"f_dc_0", "f_dc_1", "f_dc_2"}.issubset(prop_set):
         f_dc = np.stack([_get("f_dc_0", 0.0), _get("f_dc_1", 0.0), _get("f_dc_2", 0.0)], axis=-1)
