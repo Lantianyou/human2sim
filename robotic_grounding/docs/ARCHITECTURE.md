@@ -12,7 +12,7 @@ This is the architecture and contents reference for the `robotic_grounding` pack
 6. [Workflows & deployment](#6-workflows--deployment)
 7. [Datasets](#7-datasets)
 8. [RL training & tasks](#8-rl-training--tasks)
-9. [Visualizer, tests & CI](#9-visualizer-tests--ci)
+9. [Visualizer and tests](#9-visualizer-and-tests)
 10. [Where do I go for X?](#10-where-do-i-go-for-x)
 11. [Conventions & gotchas](#11-conventions--gotchas)
 
@@ -74,7 +74,6 @@ Full end-to-end flow: [`../workflow/data_pipeline.md`](../workflow/data_pipeline
 | `docs/` | This document plus setup and dataset guides. |
 | [`visualizer/`](../visualizer/) | 3D gallery server for browsing retargeted sequences interactively. |
 | `tests/` | pytest suite covering schema correctness, retarget end-to-end, replay, and training end-to-end. |
-| `ci/` | CI configuration. |
 | `run_example_sequences.sh`, `run_load_local.sh`, `run_pipeline_local.sh`, `run_retarget_local.sh` | Local convenience wrappers that mirror the container pipeline stages without Docker. |
 | `pyproject.toml` | Package metadata (`name = "robotic_grounding"`) and lint configuration. |
 | `.pre-commit-config.yaml` | Pre-commit hooks including license-header enforcement. |
@@ -268,7 +267,7 @@ For full run commands (smoke tests, full training, evaluation) see the "Agent Sm
 
 ---
 
-## 9. Visualizer, tests & CI
+## 9. Visualizer and tests
 
 ### Visualizer
 
@@ -288,9 +287,7 @@ The `visualizer/` package provides a lightweight 3D gallery server for browsing 
 | `test_reference_plane.py` | Reference-plane geometry |
 | `test_whole_body_kinematics_baseline.py` | Whole-body kinematics baseline |
 
-### CI
-
-`ci/` holds CI job configuration. The repository also ships `.pre-commit-config.yaml` (at the `robotic_grounding/` root) which enforces license headers and code formatting on every commit.
+Run `bash tools/test_cpu.sh` from the repository root for the [CPU workflow checks](../../README.md#cpu-workflow-checks). The local [pre-commit hooks](../.pre-commit-config.yaml) check license headers and formatting.
 
 ---
 
@@ -304,7 +301,7 @@ The `visualizer/` package provides a lightweight 3D gallery server for browsing 
 | Retarget one sequence | [§5 scripts/](#5-scripts) · [`../README.md`](../README.md) (Retargeting section) |
 | Run a training smoke test | [§8 RL training & tasks](#8-rl-training--tasks) · [`../README.md`](../README.md) (RL training section) |
 | Understand the motion Parquet schema | [§4 `motion_schema`](#4-the-source-package) · [`../source/robotic_grounding/robotic_grounding/motion_schema/README.md`](../source/robotic_grounding/robotic_grounding/motion_schema/README.md) |
-| Visualize a retargeted result | [§9 Visualizer, tests & CI](#9-visualizer-tests--ci) · [`../visualizer/README.md`](../visualizer/README.md) |
+| Visualize a retargeted result | [§9 Visualizer and tests](#9-visualizer-and-tests) · [`../visualizer/README.md`](../visualizer/README.md) |
 | Run on OSMO / the cloud | [§6 Workflows & deployment](#6-workflows--deployment) · [`../workflow/README.md`](../workflow/README.md) |
 
 ---

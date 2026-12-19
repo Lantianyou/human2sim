@@ -32,9 +32,8 @@ File a GitHub issue with:
 4. When you change `lib/` code, run the affected module's wrapper with
    `dev=True` (or `--dev`) so the container mounts your local `/workspace`
    and picks up the change without a rebuild.
-5. Open the PR; CI (`workflow_dispatch` on the self-hosted GPU runner) runs
-   the module build + smoke inference. Aim for a green CI before requesting
-   review.
+5. Open the PR and include the local test results and any steps you could
+   not run.
 
 ## Code style
 

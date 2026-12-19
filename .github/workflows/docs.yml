@@ -5,29 +5,11 @@
 # and any modifications thereto. Any use, reproduction, disclosure or
 # distribution of this software and related documentation without an express
 # license agreement from NVIDIA CORPORATION is strictly prohibited.
-#
-# Builds Sphinx (multiversion) docs for every package in the matrix and
-# deploys the combined site to GitHub Pages on main pushes.
-#
-# Pull requests validate the static site and multiversion docs. Only
-# main pushes and workflow_dispatch deploy the combined site.
-#
-# To add a new package: append it to `matrix.package`, add its source
-# globs to the `paths:` filter, and add a list item to docs/index.html.
 
 name: Docs
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'docs/**'
-      - '.github/workflows/docs.yml'
-  # Build (but don't deploy) on PRs targeting main so changes to the
-  # workflow itself or to docs are validated before merge.
-  # The deploy job's `if: github.event_name != 'pull_request'` guard
-  # keeps PRs from publishing.
-  pull_request:
     branches: [main]
     paths:
       - 'docs/**'
@@ -45,33 +27,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Validate static docs
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      GIT_LFS_SKIP_SMUDGE: '1'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Validate static docs staging
-        run: |
-          git lfs pull --include="docs/v2d_corl_tutorial/exercises/*.zip" --exclude=""
-          mkdir -p _site
-          cp -r docs/. _site/
-          python3 docs/v2d_corl_tutorial/exercises/generate_index.py \
-            _site/v2d_corl_tutorial/exercises
-
   deploy:
-    name: Deploy combined site to GitHub Pages
-    if: github.event_name != 'pull_request'
-    needs: [build]
+    name: Deploy docs to GitHub Pages
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

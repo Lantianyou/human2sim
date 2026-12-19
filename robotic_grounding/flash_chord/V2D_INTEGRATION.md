@@ -17,8 +17,7 @@ Isaac Lab manager does not import it. [SOURCE.json](SOURCE.json) records the exa
 
 The manager `.dockerignore` excludes this directory, so adding FlashCHORD does not change the Isaac Lab image.
 The manager pre-commit configuration also excludes it. This directory retains its native pre-commit configuration,
-with its paths scoped for the monorepo location, while the separate Flash CI gate builds the pinned native image and
-runs the full test suite.
+with its paths scoped for the monorepo location.
 
 ## Motion and artifact compatibility changes
 

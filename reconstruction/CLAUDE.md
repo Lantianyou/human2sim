@@ -65,8 +65,6 @@ run_video_to_depth(..., dev=True)
 python -m v2d.moge.docker.run_video_to_depth --video_path ... --depth_folder ... --intrinsics_folder ... --weights_path ...
 ```
 
-**CI:** Triggered manually via `workflow_dispatch` on GitHub Actions (self-hosted GPU runner). Weights are cached by hash of `download_weights.py`.
-
 ## Design Philosophy
 
 ### Typed Contracts Between Packages
