@@ -125,8 +125,14 @@ def legacy_bundle_to_h2s(
         obj_mesh_file = src_root / mesh_info.get("mesh", "mesh.obj")
         glb_rel = mesh_info.get("glb")
         glb_file = (src_root / glb_rel) if glb_rel else (src_root / "mesh.glb")
-        obj_gs_rel = legacy_manifest.get("object_gaussians")
-        obj_gs_file = (src_root / obj_gs_rel) if obj_gs_rel else None
+        gs_candidates = (
+            mesh_info.get("gaussians_spz"),
+            mesh_info.get("gaussians_ply"),
+            legacy_manifest.get("object_gaussians"),
+        )
+        obj_gs_file = next(
+            (src_root / rel for rel in gs_candidates if rel and (src_root / rel).is_file()), None
+        )
 
         temp_glb: Path | None = None
         if not glb_file.is_file() and obj_mesh_file.is_file():
@@ -335,6 +341,13 @@ def h2s_to_legacy_bundle(
             if src_glb and src_glb.is_file():
                 shutil.copy2(src_glb, out_root / "mesh.glb")
                 mesh_manifest["glb"] = "mesh.glb"
+        if obj_asset.gaussians_spz or obj_asset.gaussians_ply:
+            dst = out_root / "object_gaussians.ply"
+            if obj_asset.gaussians_spz:
+                spz_to_ply(reader.resolve(obj_asset.gaussians_spz), dst)
+            else:
+                shutil.copy2(reader.resolve(obj_asset.gaussians_ply), dst)
+            mesh_manifest["gaussians_ply"] = dst.name
 
     static_manifest: dict[str, Any] | None = None
     st = reader.manifest.static_scene

@@ -109,8 +109,8 @@ import trimesh
 from PIL import Image, ImageDraw, ImageFont
 
 
-def _apply_sam3d_transform(mesh_path: str, transform_path: str, out_path: str) -> None:
-    """Apply SAM3D rotation+scale (no translation) to mesh vertices."""
+def _sam3d_linear_transform(transform_path: str) -> np.ndarray:
+    """Canonical to tracking input. Translation belongs to the object pose."""
     with open(transform_path) as f:
         t = json.load(f)
     qw, qx, qy, qz = t["rotation"]
@@ -120,7 +120,11 @@ def _apply_sam3d_transform(mesh_path: str, transform_path: str, out_path: str) -
         [2*qx*qy + 2*qw*qz,      1 - 2*qx*qx - 2*qz*qz,  2*qy*qz - 2*qw*qx],
         [2*qx*qz - 2*qw*qy,      2*qy*qz + 2*qw*qx,      1 - 2*qx*qx - 2*qy*qy],
     ], dtype=np.float64)
-    RS = R @ np.diag([sx, sy, sz])
+    return R @ np.diag([sx, sy, sz])
+
+
+def _apply_sam3d_transform(mesh_path: str, transform_path: str, out_path: str) -> None:
+    RS = _sam3d_linear_transform(transform_path)
     scene = trimesh.load(mesh_path)
     if isinstance(scene, trimesh.Scene):
         meshes = list(scene.geometry.values())
@@ -1529,12 +1533,10 @@ def run_ego_wilor(
     mesh_transform     = f"{mesh_pass2_dir}/mesh_transform.json"
     mesh_intrinsics    = f"{mesh_pass2_dir}/mesh_intrinsics.json"
     mesh_gaussians     = f"{mesh_pass2_dir}/object_gaussians.ply"
-    mesh_glb           = f"{mesh_pass2_dir}/object.glb"
     mesh_pass1_path    = f"{mesh_pass1_dir}/textured_mesh.obj"
     mesh_pass1_transform = f"{mesh_pass1_dir}/mesh_transform.json"
     mesh_pass1_intrinsics = f"{mesh_pass1_dir}/mesh_intrinsics.json"
     mesh_pass1_gaussians = f"{mesh_pass1_dir}/object_gaussians.ply"
-    mesh_pass1_glb     = f"{mesh_pass1_dir}/object.glb"
     genia_pass1_manifest = f"{mesh_dir}/genia_pass1_views.json"
     genia_pass2_manifest = f"{mesh_dir}/genia_pass2_views.json"
     genia_pass2_status = f"{mesh_dir}/genia_pass2_status.json"
@@ -1543,6 +1545,7 @@ def run_ego_wilor(
     object_mesh_for_pipeline: str | None = None
     active_object_gaussians_path: str | None = None
     active_object_glb_path: str | None = None
+    visual_to_mesh: np.ndarray | None = None
     poses_dir: str | None = None
     tracking_report: dict | None = None
     slam_poses_dir            = f"{metric_dir}/slam_poses"
@@ -1725,16 +1728,25 @@ def run_ego_wilor(
                     _apply_sam3d_transform(mesh_path, mesh_transform, mesh_pretransformed)
 
                 tracked = track_mesh(mesh_pretransformed, "pass2")
-                active_object_gaussians_path = mesh_gaussians if os.path.isfile(mesh_gaussians) else None
-                active_object_glb_path = mesh_glb if os.path.isfile(mesh_glb) else None
+                active_mesh, transform_file, splats = mesh_path, mesh_transform, mesh_gaussians
             else:
-                active_object_gaussians_path = mesh_pass1_gaussians if os.path.isfile(mesh_pass1_gaussians) else None
-                active_object_glb_path = mesh_pass1_glb if os.path.isfile(mesh_pass1_glb) else None
+                active_mesh, transform_file, splats = mesh_pass1_path, mesh_pass1_transform, mesh_pass1_gaussians
+
+            # GenIA writes the native GLB alongside the selected pass's same-stem OBJ.
+            glb = os.path.splitext(active_mesh)[0] + ".glb"
+            if not os.path.isfile(glb):
+                glb = os.path.join(os.path.dirname(active_mesh), "object.glb")
+            active_object_glb_path = glb if os.path.isfile(glb) else None
+            active_object_gaussians_path = splats if os.path.isfile(splats) else None
+            if active_object_glb_path or active_object_gaussians_path:
+                visual_to_mesh = _sam3d_linear_transform(transform_file)
 
         object_mesh_for_pipeline = f"{tracked}/mesh.obj"
         poses_dir = f"{tracked}/poses"
         with open(f"{tracked}/tracking.json") as f:
             tracking_report = json.load(f)
+        if visual_to_mesh is not None:
+            visual_to_mesh *= float(tracking_report["mesh_scale"])
 
     # Downstream object overlays/refinement use the object mask from masks/.
     object_masks_dir = (
@@ -2829,6 +2841,26 @@ def run_ego_wilor(
                 or os.path.exists(f"{result_dir}/scene_mesh.ply")
             )
         )
+        if result_bundle_ready and visual_to_mesh is not None:
+            # Repackage pre-fix caches or a newly available sidecar without rerunning tracking.
+            manifest_path = f"{result_dir}/manifest.json"
+            mesh_info = {}
+            if os.path.isfile(manifest_path):
+                with open(manifest_path) as f:
+                    mesh_info = json.load(f).get("mesh", {})
+            result_bundle_ready = (
+                "visual_to_mesh_applied" in mesh_info
+                and all(
+                    not src or (
+                        os.path.isfile(f"{result_dir}/{dst}")
+                        and not _path_older_than(result_npz, src)
+                    )
+                    for src, dst in (
+                        (active_object_glb_path, "mesh.glb"),
+                        (active_object_gaussians_path, "object_gaussians.ply"),
+                    )
+                )
+            )
         if final_object_poses_dir is None:
             print("  [skip] Package result/ (no object poses found)")
         elif not _step("Package result/", result_bundle_ready):
@@ -2879,6 +2911,7 @@ def run_ego_wilor(
                 for p in wrb_sig.parameters.values()
             )
             optional_bundle_kwargs = {
+                "object_visual_to_mesh": visual_to_mesh,
                 "object_gaussians_path": active_object_gaussians_path,
                 "object_glb_path": active_object_glb_path,
                 "fps": video_fps,
