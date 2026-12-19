@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import os
 import shutil
 import tempfile
@@ -190,12 +191,12 @@ def _bundle_current(
         return False
     if (src / "contacts.npz").is_file() != (dst / "contacts.npz").is_file():
         return False
-    for asset in _STATIC_SCENE_ASSETS:
+    for asset in (*_STATIC_SCENE_ASSETS, "mesh.glb", "object_gaussians.ply"):
         src_has = (src / asset).is_file()
         dst_has = (dst / asset).is_file()
         if src_has != dst_has:
             return False
-        if require_static_scene and not dst_has:
+        if require_static_scene and asset in _STATIC_SCENE_ASSETS and not dst_has:
             return False
         if src_has and (src / asset).stat().st_mtime_ns > (dst / asset).stat().st_mtime_ns:
             return False
@@ -299,7 +300,19 @@ def _finalize_result_bundle(args: argparse.Namespace, base_result_dir: Path) -> 
 def _default_threejs_mano_assets_root(args: argparse.Namespace) -> Path:
     if args.threejs_mano_assets_root is not None:
         return Path(args.threejs_mano_assets_root)
-    return Path(args.mano_weights or args.vidihand_weights)
+    if args.mano_weights:
+        return Path(args.mano_weights)
+    # Match the shared model locations used by the ViDiHand pipeline.
+    root = Path(args.vidihand_weights)
+    for candidate in (
+        root,
+        root.parent / "hand",
+        root.parent / "hamer/_DATA/data",
+        root.parent / "wilor/pretrained_models",
+    ):
+        if (candidate / "models/MANO_RIGHT.pkl").is_file():
+            return candidate
+    return root
 
 
 def _threejs_scene_done(output_dir: Path) -> bool:
@@ -332,11 +345,22 @@ def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | No
     h2s_dir = result_dir.with_name(f"{result_dir.name}.h2s")
     dataset_json = h2s_dir / "dataset.json"
     result_npz = result_dir / "result.npz"
-    current = (
-        dataset_json.is_file()
-        and result_npz.is_file()
-        and dataset_json.stat().st_mtime_ns >= result_npz.stat().st_mtime_ns
-    )
+    mano_root = _default_threejs_mano_assets_root(args)
+    inputs = [
+        result_npz, result_dir / "manifest.json", result_dir / "mesh.glb",
+        result_dir / "object_gaussians.ply", result_dir / "scene_gaussians.ply",
+        *(mano_root / subdir / "MANO_RIGHT.pkl" for subdir in ("", "models", "mano")),
+    ]
+    current = False
+    if dataset_json.is_file() and result_npz.is_file():
+        try:
+            metadata = json.loads(dataset_json.read_text(encoding="utf-8")).get("metadata", {})
+            stamp = dataset_json.stat().st_mtime_ns
+            current = metadata.get("replay_export_version") == 1 and all(
+                path.stat().st_mtime_ns <= stamp for path in inputs if path.is_file()
+            )
+        except (OSError, ValueError):
+            pass
     if not _step(f"Export {h2s_dir.name}/", current):
         sig = inspect.signature(exporter)
         accepts_varkw = any(
@@ -346,6 +370,7 @@ def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | No
         optional_args = {
             "frames_dir": Path(args.output_dir).resolve() / "frames",
             "video_path": _postprocess_video_path(args),
+            "mano_assets_root": mano_root,
         }
         for key, value in optional_args.items():
             if accepts_varkw or key in sig.parameters:

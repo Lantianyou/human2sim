@@ -407,67 +407,6 @@ HTML = """<!doctype html>
 """
 
 
-
-def _rodrigues(r: np.ndarray) -> np.ndarray:
-    theta = float(np.linalg.norm(r))
-    if theta < 1e-8:
-        return np.eye(3, dtype=np.float64)
-    axis = np.asarray(r, dtype=np.float64) / theta
-    K = np.array(
-        [
-            [0.0, -axis[2], axis[1]],
-            [axis[2], 0.0, -axis[0]],
-            [-axis[1], axis[0], 0.0],
-        ],
-        dtype=np.float64,
-    )
-    return np.eye(3, dtype=np.float64) + math.sin(theta) * K + (1.0 - math.cos(theta)) * (K @ K)
-
-
-def _mano_forward_camera(
-    model: dict[str, np.ndarray],
-    global_orient: np.ndarray,
-    hand_pose: np.ndarray,
-    betas: np.ndarray,
-    transl: np.ndarray,
-    is_right: bool,
-    hand_scale: float,
-) -> np.ndarray:
-    full_pose = np.concatenate(
-        [np.asarray(global_orient, dtype=np.float64), np.asarray(hand_pose, dtype=np.float64)],
-        axis=0,
-    )
-    v_shaped = model["v_template"] + np.einsum("ijk,k->ij", model["shapedirs"], np.asarray(betas, dtype=np.float64))
-    J = model["J_regressor"] @ v_shaped
-    R = np.stack([_rodrigues(full_pose[3 * i : 3 * i + 3]) for i in range(16)], axis=0)
-    pose_feature = (R[1:] - np.eye(3, dtype=np.float64)).reshape(-1)
-    v_posed = v_shaped + np.einsum("ijk,k->ij", model["posedirs"], pose_feature)
-
-    parents = model["parents"]
-    G = np.zeros((16, 4, 4), dtype=np.float64)
-    for joint_idx in range(16):
-        local = np.eye(4, dtype=np.float64)
-        local[:3, :3] = R[joint_idx]
-        local[:3, 3] = J[joint_idx] if joint_idx == 0 else J[joint_idx] - J[parents[joint_idx]]
-        G[joint_idx] = G[parents[joint_idx]] @ local if joint_idx > 0 else local
-
-    G_final = np.zeros((16, 4, 4), dtype=np.float64)
-    for joint_idx in range(16):
-        offset = np.eye(4, dtype=np.float64)
-        offset[:3, 3] = -J[joint_idx]
-        G_final[joint_idx] = G[joint_idx] @ offset
-
-    T = np.einsum("vk,kij->vij", model["weights"], G_final)
-    v_homo = np.concatenate([v_posed, np.ones((len(v_posed), 1), dtype=np.float64)], axis=1)
-    verts = np.einsum("vij,vj->vi", T, v_homo)[:, :3]
-    if not is_right:
-        verts[:, 0] *= -1.0
-    if abs(float(hand_scale) - 1.0) > 1e-8:
-        center = verts.mean(axis=0, keepdims=True)
-        verts = (verts - center) * float(hand_scale) + center
-    return verts + np.asarray(transl, dtype=np.float64)[None, :]
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     with path.open("r") as f:
         return json.load(f)
@@ -690,15 +629,13 @@ def _try_hand_meshes(
         return empty, "wrist axes only: no --mano_assets_root"
 
     try:
-        from v2d.common.mano import load_mano_right_model
+        from v2d.common.mano import load_mano_right_model, mano_faces, mano_vertices_world
 
         model = load_mano_right_model(mano_assets_root)
     except Exception as exc:
         return empty, f"wrist axes only: MANO model load failed ({exc})"
 
     out: dict[str, Any] = {}
-    n_frames_total = int(arrays["camera_to_world_transform"].shape[0])
-    default_scales = np.ones((n_frames_total,), dtype=np.float64)
 
     for side in ("left", "right"):
         prefix = f"hand_{side}"
@@ -707,29 +644,13 @@ def _try_hand_meshes(
             out[side] = {"faces": [], "frames": []}
             continue
 
-        faces = np.asarray(model["faces"], dtype=np.int32)
-        if side == "left":
-            # Vertex x is mirrored for left hands; reverse winding so normals stay outward.
-            faces = faces[:, [0, 2, 1]]
-
-        betas = np.asarray(arrays[f"{prefix}_betas"], dtype=np.float64)
-        hand_scales = np.asarray(arrays.get(f"{prefix}_scale", default_scales), dtype=np.float64)
+        faces = mano_faces(model, side)
         frames = []
         for frame_idx in frame_ids:
             if not arrays[valid_key][frame_idx]:
                 frames.append(None)
                 continue
-            verts_cam = _mano_forward_camera(
-                model=model,
-                global_orient=np.asarray(arrays[f"{prefix}_wrist_orient_in_camera"][frame_idx], dtype=np.float64),
-                hand_pose=np.asarray(arrays[f"{prefix}_finger_pose"][frame_idx], dtype=np.float64).reshape(45),
-                betas=betas,
-                transl=np.asarray(arrays[f"{prefix}_wrist_trans_in_camera"][frame_idx], dtype=np.float64),
-                is_right=(side == "right"),
-                hand_scale=float(hand_scales[frame_idx]),
-            )
-            c2w = np.asarray(arrays["camera_to_world_transform"][frame_idx], dtype=np.float64)
-            verts_world = verts_cam @ c2w[:3, :3].T + c2w[:3, 3][None, :]
+            verts_world = mano_vertices_world(model, arrays, side, frame_idx)
             frames.append({"frame_index": int(frame_idx), "vertices": _round_array(verts_world, 5)})
         out[side] = {"faces": faces.astype(int).tolist(), "frames": frames}
 
