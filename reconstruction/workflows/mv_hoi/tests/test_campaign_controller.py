@@ -1,13 +1,13 @@
 import hashlib
 import io
 import json
-from pathlib import Path
 import sys
 import threading
 import time
+from pathlib import Path
 
-from botocore.exceptions import ClientError, ResponseStreamingError
 import pytest
+from botocore.exceptions import ClientError, ResponseStreamingError
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
@@ -398,8 +398,9 @@ def test_read_commit_retries_truncated_payload_hash_from_byte_zero(monkeypatch):
             raise ResponseStreamingError(error=RuntimeError("truncated"))
 
     class Client:
-        payload_reads = 0
-        ranges = []
+        def __init__(self):
+            self.payload_reads = 0
+            self.ranges = []
 
         def get_object(self, *, Bucket, Key, Range=None):
             assert Bucket == "bucket"
@@ -1313,7 +1314,6 @@ def test_frozen_backlog_membership_bypasses_blacklist_without_removing_it(
 
     def _submit(*_args, **kwargs):
         captured.update(kwargs)
-        return None
 
     monkeypatch.setattr(controller.submit, "submit_sequence", _submit)
     config = {"datasets": {"dataset": {
@@ -1561,6 +1561,11 @@ def test_failed_pool_builds_reproducible_remediation_inventory(tmp_path):
     assert record["failed_details"] == "pose gate failed"
 
 
+def _stub_label_storage(monkeypatch, read_objects):
+    monkeypatch.setattr(controller, "_client", lambda _url: (object(), "bucket", "root"))
+    monkeypatch.setattr(controller, "_current_sequence_objects", read_objects)
+
+
 def test_advance_backlog_preserves_existing_bbox_identity(tmp_path, monkeypatch):
     db_path = str(tmp_path / "db.sqlite")
     db.init_db(db_path)
@@ -1594,9 +1599,7 @@ def test_advance_backlog_preserves_existing_bbox_identity(tmp_path, monkeypatch)
     controller.enqueue_campaign("campaign", path, db_path=db_path)
     preprocess = db.list_stage_requests(campaign="campaign", db_path=db_path)[0]
     db.update_stage_request(preprocess["id"], status="SUCCEEDED", db_path=db_path)
-    monkeypatch.setattr(
-        controller, "_current_sequence_objects", lambda *_: current_objects,
-    )
+    _stub_label_storage(monkeypatch, lambda *_: current_objects)
     result = controller.advance_backlog(
         "campaign", db_path=db_path,
         config={"datasets": {"dataset": {
@@ -1675,9 +1678,7 @@ def test_advance_backlog_refreshes_blocked_reused_preprocess_lineage(
         "relative_path": "mv_preprocess/object_bbox_source.txt",
         "content": "manual_labeled_bboxes",
     }]
-    monkeypatch.setattr(
-        controller, "_current_sequence_objects", lambda *_: current_objects,
-    )
+    _stub_label_storage(monkeypatch, lambda *_: current_objects)
 
     result = controller.advance_backlog(
         "campaign", db_path=db_path,
@@ -1740,7 +1741,7 @@ def test_advance_backlog_reads_label_state_concurrently_and_updates_in_order(
             active -= 1
         return []
 
-    monkeypatch.setattr(controller, "_current_sequence_objects", read_labels)
+    _stub_label_storage(monkeypatch, read_labels)
     result = controller.advance_backlog(
         "campaign", db_path=db_path, query_workers=4,
         config={"datasets": {"dataset": {
@@ -1789,9 +1790,7 @@ def test_advance_backlog_creates_reconstruction_for_new_preprocess_lineage(
         "relative_path": "mv_preprocess/object_bbox_source.txt",
         "content": "manual_labeled_bboxes",
     }]
-    monkeypatch.setattr(
-        controller, "_current_sequence_objects", lambda *_: current_objects,
-    )
+    _stub_label_storage(monkeypatch, lambda *_: current_objects)
     config = {"datasets": {"dataset": {
         "swift_base": "swift://host/account/bucket/root",
         "pipelines": {"mv_preprocess": {
@@ -1878,7 +1877,7 @@ def test_advance_backlog_accepts_post_run_sha_when_frozen_inventory_omitted_it(
         "etag": "marker",
         "content": "manual_labeled_bboxes",
     })
-    monkeypatch.setattr(controller, "_current_sequence_objects", lambda *_: current)
+    _stub_label_storage(monkeypatch, lambda *_: current)
 
     result = controller.advance_backlog(
         "campaign", db_path=db_path,
@@ -1923,8 +1922,8 @@ def test_advance_backlog_blocks_unmarked_bbox_files(tmp_path, monkeypatch):
     controller.enqueue_campaign("campaign", path, db_path=db_path)
     preprocess = db.list_stage_requests(campaign="campaign", db_path=db_path)[0]
     db.update_stage_request(preprocess["id"], status="SUCCEEDED", db_path=db_path)
-    monkeypatch.setattr(
-        controller, "_current_sequence_objects",
+    _stub_label_storage(
+        monkeypatch,
         lambda *_: [{**old[0], "etag": "changed"}],
     )
     result = controller.advance_backlog(
@@ -2050,8 +2049,8 @@ def test_advance_backlog_blocks_invalid_manual_bbox_schema(tmp_path, monkeypatch
         "schema_valid": camera != "front_stereo_camera_left",
         "schema_error": "bbox coordinates must be ordered and nonnegative",
     } for camera in cameras]
-    monkeypatch.setattr(
-        controller, "_current_sequence_objects",
+    _stub_label_storage(
+        monkeypatch,
         lambda *_: bboxes + [{
             "relative_path": "mv_preprocess/object_bbox_source.txt",
             "content": "manual_labeled_bboxes",

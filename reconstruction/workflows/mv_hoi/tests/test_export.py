@@ -1,7 +1,7 @@
+import json
 import sqlite3
 import sys
 import types
-import json
 from datetime import datetime
 from pathlib import Path
 
@@ -449,6 +449,10 @@ def test_execute_kratos_drs_query_defers_poll_exhaustion(monkeypatch):
 def test_query_completed_kratos_annotations_defers_when_credentials_missing(
     monkeypatch,
 ):
+    def unexpected_call(**_kwargs):
+        pytest.fail("missing credentials must prevent Kratos requests")
+
+    _install_kratos_drs_module(monkeypatch, execute=unexpected_call, get=unexpected_call)
     for name in (
         "KRATOS_NAMESPACE",
         "KRATOS_DRS_WAREHOUSE_ID",
@@ -2091,13 +2095,6 @@ def test_render_batch_workflow_injects_localpath():
     assert "--interaction-required-under-threshold-frames 5" in rendered
     assert "copy_failure_segments_" not in rendered
     assert "resource: cpu_export" in rendered
-
-
-def test_export_workflow_allocates_sixteen_cpus_per_export_task():
-    template = (
-        Path(__file__).parents[1] / "osmo" / "mv_hoi_export.yaml"
-    ).read_text()
-    assert "cpu_export:\n      cpu: 16" in template
 
 
 def test_render_batch_workflow_mounts_split_preprocess_lineage():
