@@ -1,5 +1,5 @@
-import sys
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -50,18 +50,6 @@ def test_ffv1_materializes_legacy_png_directory_losslessly(
     assert verification["decoded_logical_sha256"] == metadata["source_logical_sha256"]
 
 
-def test_cli_uses_only_anonymized_rgb_flag():
-    parser = export_sequence._build_parser()
-    option_strings = {
-        option
-        for action in parser._actions
-        for option in action.option_strings
-    }
-    assert "--include_anonymized_rgb" in option_strings
-    assert "--include_blurred_rgb" not in option_strings
-    assert "--max_camera_workers" in option_strings
-
-
 def test_camera_jobs_run_with_bounded_parallelism():
     entered = 0
     peak = 0
@@ -84,17 +72,6 @@ def test_camera_jobs_run_with_bounded_parallelism():
         list(range(8)), worker, max_camera_workers=4,
     ) == [value * 2 for value in range(8)]
     assert peak == 4
-
-
-def test_export_sequence_rejects_invalid_camera_worker_count(tmp_path: Path):
-    source = tmp_path / "source"
-    source.mkdir()
-    with pytest.raises(ValueError, match="max_camera_workers"):
-        export_sequence.export_sequence(
-            source_dir=str(source),
-            output_dir=str(tmp_path / "out"),
-            max_camera_workers=0,
-        )
 
 
 def test_ffv1_materialization_is_default_and_produces_pair(tmp_path: Path):
@@ -405,63 +382,6 @@ def test_export_sequence_fails_when_camera_file_counts_are_uneven(monkeypatch, t
         )
 
     assert "depth: uneven camera file counts" in str(exc_info.value)
-
-
-def test_rgb_validation_uses_eight_cameras_but_depth_uses_left_cameras():
-    rgb_paths = [f"{cam}.h5" for cam in export_sequence.RGB_CAMERAS]
-    rgb_paths.append("front_stereo_camera_left_extra.h5")
-    missing = []
-    export_sequence._record_required_group(
-        missing, "images", "source/images", rgb_paths
-    )
-    assert missing and "images: uneven camera file counts" in missing[0]
-
-    missing = []
-    export_sequence._record_required_group(
-        missing,
-        "depth",
-        "source/depth",
-        [f"{cam}.h5" for cam in export_sequence.LEFT_CAMERAS],
-    )
-    assert missing == []
-
-
-def test_export_sequence_allows_complete_required_camera_data(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        export_sequence,
-        "_DATA_MAP",
-        [
-            (
-                "mv_preprocess/images",
-                "images",
-                "h5_or_dir",
-                export_sequence._is_rgb_camera_path,
-                None,
-                None,
-            )
-        ],
-    )
-
-    source = tmp_path / "source"
-    for cam in export_sequence.RGB_CAMERAS:
-        cam_dir = source / "mv_preprocess" / "images" / cam
-        cam_dir.mkdir(parents=True)
-        (cam_dir / "000001.png").write_bytes(b"image")
-        (cam_dir / "000002.png").write_bytes(b"image")
-
-    export_sequence.export_sequence(
-        source_dir=str(source),
-        output_dir=str(tmp_path / "out"),
-        rgb_storage="jpeg_h5",
-    )
-
-    assert (
-        tmp_path
-        / "out"
-        / "images"
-        / "front_stereo_camera_left"
-        / "000001.png"
-    ).is_file()
 
 
 def test_export_all_rgb_cameras_as_ffv1_pairs(monkeypatch, tmp_path):

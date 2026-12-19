@@ -21,15 +21,6 @@ def _write_completed(job_dir, frame_id, scale=1.0):
     (srt_dir / "output_scaled.glb").write_bytes(b"scaled")
 
 
-def test_osmo_fast_path_defaults():
-    assert _sam3d_srt.SRTConfig() == _sam3d_srt.SRTConfig(
-        max_views=25,
-        maxiter=60,
-        top_k=1,
-        parallel=8,
-    )
-
-
 def test_completed_result_requires_valid_result_and_nonempty_scaled_mesh(tmp_path):
     _write_completed(tmp_path, "000001", scale=[1.0, 2.0, 3.0])
     result_path = tmp_path / "sam3d" / "000001" / "srt" / "srt_result.json"

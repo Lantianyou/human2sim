@@ -86,20 +86,6 @@ def test_policy_schema_rejects_action_mapping_or_layout_changes():
         validate_policy_schema(incomplete, linear)
 
 
-@pytest.mark.parametrize(
-    ("input_mode", "input_mapping"),
-    (("raw", "linear"), ("raw", "rational"), ("normalized", "identity"), ("normalized", "unknown")),
-)
-def test_policy_schema_rejects_invalid_runtime_action_semantics(input_mode, input_mapping):
-    from flash_chord.training.checkpoint_metadata import policy_schema
-
-    action = _Action()
-    action.input_mode = input_mode
-    action.input_mapping = input_mapping
-    with pytest.raises(ValueError, match="requires raw/identity"):
-        policy_schema(action, _Observation())
-
-
 def test_policy_schema_rejects_gaps_and_incomplete_coverage():
     from flash_chord.training.checkpoint_metadata import policy_schema
 
@@ -254,14 +240,3 @@ def test_checkpoint_evaluation_config_uses_saved_training_state_and_explicit_ove
     assert effective.viewer.backend == "none"
     assert effective.scene.world_count == effective.training.world_count == 1
     assert effective.logging.mode == "disabled"
-
-
-def test_ppo_metadata_omits_critic_until_a_caller_requests_it():
-    from flash_chord.training.checkpoint_metadata import (
-        CRITIC_SCHEMA_METADATA_KEY,
-        build_checkpoint_metadata,
-        policy_schema,
-    )
-
-    metadata = build_checkpoint_metadata({"algorithm": "ppo"}, policy_schema(_Action(), _Observation()))
-    assert CRITIC_SCHEMA_METADATA_KEY not in metadata

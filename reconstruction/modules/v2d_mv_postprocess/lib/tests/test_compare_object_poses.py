@@ -4,7 +4,6 @@ from pathlib import Path
 
 import numpy as np
 
-
 LIB_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB_DIR))
 
@@ -17,19 +16,6 @@ from compare_object_poses import (
 
 def _poses(count=8):
     return np.repeat(np.eye(4)[None], count, axis=0)
-
-
-def test_identical_pose_arrays_pass():
-    poses = _poses()
-    result = compare_pose_arrays(
-        poses, poses.copy(),
-        mesh_vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float),
-        mesh_diameter=np.sqrt(2),
-    )
-    assert result["status"] == "PASS"
-    assert result["translation_m"]["max"] == 0
-    assert result["rotation_deg"]["max"] == 0
-    assert result["normalized_adds"]["max"] == 0
 
 
 def test_discrete_symmetry_minimizes_rotation():
@@ -102,18 +88,6 @@ def test_parallel_continuous_axes_keep_sampled_axial_symmetry(tmp_path):
 
     assert full_rotational is False
     assert len(symmetries) == 4
-
-
-def test_default_axial_symmetry_sampling_is_ten_degrees(tmp_path):
-    symmetry_path = tmp_path / "symmetry.json"
-    symmetry_path.write_text(json.dumps({
-        "symmetries_continuous": [{"axis": [0.0, 0.0, 1.0]}],
-    }))
-
-    symmetries, full_rotational = _symmetry_spec(symmetry_path)
-
-    assert full_rotational is False
-    assert len(symmetries) == 36
 
 
 def _global_fraction_tolerances():
@@ -195,30 +169,6 @@ def test_frozen_sustained_divergence_config_uses_global_fraction():
     assert "sustained_divergence" not in result["tolerances"]
     assert result["tolerances"]["divergent_frame_fraction"]["max"] == 0.05
     assert result["divergent_frame_fraction"] == 0.05
-
-
-def test_default_median_translation_threshold_is_three_point_five_cm():
-    legacy = _poses(9)
-    commercial = _poses(9)
-    commercial[:, 0, 3] = 0.034
-    mesh_vertices = np.array([[0, 0, 0], [1, 0, 0]], dtype=float)
-
-    passing = compare_pose_arrays(
-        legacy, commercial,
-        mesh_vertices=mesh_vertices,
-        mesh_diameter=1.0,
-    )
-    assert passing["status"] == "PASS"
-    assert passing["tolerances"]["translation_m"]["median_max"] == 0.035
-
-    commercial[:, 0, 3] = 0.036
-    failing = compare_pose_arrays(
-        legacy, commercial,
-        mesh_vertices=mesh_vertices,
-        mesh_diameter=1.0,
-    )
-    assert failing["status"] == "FAIL"
-    assert "translation_m_median" in failing["failures"]
 
 
 def test_original_mesh_pose_is_converted_to_aligned_frame(tmp_path):

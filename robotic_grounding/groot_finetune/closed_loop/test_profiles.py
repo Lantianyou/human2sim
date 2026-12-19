@@ -148,19 +148,19 @@ def _vega_record_obs(batch: int = 2) -> dict[str, np.ndarray]:
     }
 
 
-def test_both_profiles_registered() -> None:
-    assert list(get_profile("sharpa_dual_hand_three_camera").video_keys) == _ALL_VIEWS
-    assert list(get_profile("vega_sharpa_joint").video_keys) == _ALL_VIEWS
-
-
-def test_multiview_observation_has_three_views() -> None:
+@pytest.mark.parametrize(
+    "profile, client, record",
+    [
+        ("vega_sharpa_joint", _vega_client, _vega_record_obs),
+        ("sharpa_dual_hand_three_camera", _FakeClient, _sharpa_record_obs),
+    ],
+)
+def test_multiview_observation_has_three_views(profile, client, record) -> None:
     adapter = Gr00tActionAdapter(
-        _vega_client(_ALL_VIEWS),
-        get_profile("vega_sharpa_joint"),
-        task="move the object",
+        client(_ALL_VIEWS), get_profile(profile), task="move the object"
     )
-    obs = adapter.build_observation(_vega_record_obs())
-    assert sorted(obs["video"]) == sorted(_ALL_VIEWS)
+    obs = adapter.build_observation(record())
+    assert list(obs["video"]) == _ALL_VIEWS
     for key in _ALL_VIEWS:
         arr = obs["video"][key]
         assert arr.dtype == np.uint8
@@ -313,16 +313,6 @@ def test_action_buffer_rejects_response_batch_mismatch() -> None:
         with pytest.raises(ValueError, match="action batch does not match"):
             adapter.act(_vega_record_obs(batch=2))
     assert client.query_count == 2
-
-
-def test_sharpa_profile_builds_all_required_views() -> None:
-    adapter = Gr00tActionAdapter(
-        _FakeClient(_ALL_VIEWS),
-        get_profile("sharpa_dual_hand_three_camera"),
-        task="move the object",
-    )
-    obs = adapter.build_observation(_sharpa_record_obs())
-    assert list(obs["video"]) == _ALL_VIEWS
 
 
 def test_state_fields_are_sliced_by_spec() -> None:

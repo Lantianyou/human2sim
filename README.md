@@ -163,6 +163,21 @@ Browse retargeted sequences as interactive 3D animations in your browser.
 
 See [robotic_grounding/README.md#visualizer](robotic_grounding/README.md#visualizer) for setup instructions.
 
+## CPU workflow checks
+
+Run `python -m unittest discover -s tools/e2e/tests` from the repository root for
+the launcher, recovery and SimFoundry scenarios. These need Bash, Python and NumPy.
+
+To check the motion passed to both trainers, paired replay video and GR00T dataset
+export, run the full CPU suite in a fresh Python 3.12 environment with `ffprobe`
+on PATH. These scenarios use synthetic inputs and need no GPU or model weights.
+
+```bash
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r tools/e2e/requirements-cpu.txt
+bash tools/test_cpu.sh
+```
+
 ## Design philosophy
 
 - **Host orchestration, containerized inference.** The host runs thin Python wrappers that `docker run` each module; all model dependencies live inside their respective images. No CUDA or PyTorch is ever installed on the host.

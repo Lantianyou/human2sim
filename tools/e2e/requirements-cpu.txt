@@ -1,0 +1,15 @@
+# Install a CPU build of torch separately. ffprobe must be on PATH.
+pytest
+numpy
+scipy
+pyarrow
+h5py
+opencv-python-headless
+onnxruntime==1.24.4
+trimesh==4.12.2
+yourdfpy
+libigl
+rtree
+jax==0.10.2
+optax==0.2.8
+safetensors

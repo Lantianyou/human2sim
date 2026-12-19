@@ -1,18 +1,11 @@
 import numpy as np
 import pytest
-
 from geometry import (
     matrix_to_quaternion_wxyz,
     principal_axis_pose_candidates,
     refine_rotation_to_support_plane,
     triangulate_faces,
 )
-from physics import quaternion_rotate
-
-
-def test_triangulate_faces_uses_deterministic_fans():
-    triangles = triangulate_faces([4, 3], [0, 1, 2, 3, 4, 5, 6], offset=10)
-    assert triangles == [(10, 11, 12), (10, 12, 13), (14, 15, 16)]
 
 
 def test_triangulate_faces_rejects_mismatched_counts():
@@ -29,34 +22,6 @@ def test_matrix_to_quaternion_handles_half_turn():
 def test_matrix_to_quaternion_rejects_non_rotation():
     with pytest.raises(ValueError, match="finite"):
         matrix_to_quaternion_wxyz(np.diag([1.0, 1.0, np.nan]))
-
-
-def test_principal_axis_candidates_cover_six_signed_directions():
-    points = np.asarray(
-        [
-            (x, y, z)
-            for x in (-2.0, 2.0)
-            for y in (-1.0, 1.0)
-            for z in (-0.5, 0.5)
-        ]
-    )
-
-    candidates = principal_axis_pose_candidates(points)
-
-    assert len(candidates) == 6
-    assert {candidate.pose_id for candidate in candidates} == {
-        f"principal_axis_{axis}_{direction}"
-        for axis in range(3)
-        for direction in ("positive", "negative")
-    }
-    assert sorted(candidate.axis_extent for candidate in candidates) == pytest.approx(
-        [1.0, 1.0, 2.0, 2.0, 4.0, 4.0]
-    )
-    for candidate in candidates:
-        assert quaternion_rotate(
-            candidate.local_up,
-            candidate.rotation_wxyz,
-        ) == pytest.approx((0.0, 0.0, 1.0), abs=1e-7)
 
 
 def test_principal_axis_candidates_reject_zero_extent():

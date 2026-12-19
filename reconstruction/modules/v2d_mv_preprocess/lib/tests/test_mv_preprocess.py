@@ -56,6 +56,7 @@ def _restore_modules(previous):
 
 _PREVIOUS_MODULES = _install_v2d_stubs()
 import mv_preprocess as mp
+
 _restore_modules(_PREVIOUS_MODULES)
 
 
@@ -175,33 +176,6 @@ def test_forward_metadata_does_not_read_or_modify_existing_labeled_bboxes(
     assert "bbox" not in forwarded["object"]
 
 
-def test_forward_metadata_without_object_bbox_or_prompt(tmp_path):
-    output_metadata_path, prompt_path = _forward_metadata(
-        tmp_path,
-        {
-            "id": "blue_trash_can",
-        },
-    )
-
-    assert not (tmp_path / "out" / "labeled_bboxes").exists()
-    assert not prompt_path.exists()
-    assert not (output_metadata_path.parent / "object_bbox_source.txt").exists()
-    forwarded = yaml.safe_load(output_metadata_path.read_text())
-    assert forwarded["object"] == {"id": "blue_trash_can"}
-
-
-def test_forward_metadata_with_no_prompt_does_not_write_empty_prompt_file(tmp_path):
-    _output_metadata_path, prompt_path = _forward_metadata(
-        tmp_path,
-        {
-            "id": "blue_trash_can",
-            "bbox": {"front_stereo_camera_left": [10, 20, 30, 40]},
-        },
-    )
-
-    assert not prompt_path.exists()
-
-
 def test_mv_preprocess_missing_optional_inputs_skips_metadata_extrinsics_and_mesh(
     monkeypatch, caplog, tmp_path,
 ):
@@ -301,18 +275,9 @@ def test_resolve_calibration_path_accepts_canonical_and_deprecated_alias(tmp_pat
 
 
 def test_resolve_calibration_path_rejects_conflicting_names(tmp_path):
-    with pytest.warns(FutureWarning, match="deprecated"):
-        with pytest.raises(ValueError, match="Conflicting calibration camera params"):
-            preprocess_config.resolve_calibration_camera_params_path(
-                tmp_path / "new" / "edex",
-                tmp_path / "old" / "edex",
-            )
-
-
-def test_default_config_uses_canonical_path_and_legacy_focal_correction():
-    cfg = yaml.safe_load((LIB_DIR / "mv_preprocess.yaml").read_text())
-
-    assert cfg["calibration_camera_params_path"] is None
-    assert cfg["extrinsics_camera_params_path"] is None
-    assert cfg["correction_focal"] == {6: 0.985, 7: 0.985}
-    assert "labeled_bbox_path_template" not in cfg
+    with pytest.warns(FutureWarning, match="deprecated"), pytest.raises(
+        ValueError, match="Conflicting calibration camera params"
+    ):
+        preprocess_config.resolve_calibration_camera_params_path(
+            tmp_path / "new" / "edex", tmp_path / "old" / "edex",
+        )

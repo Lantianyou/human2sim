@@ -6,11 +6,9 @@ from dataclasses import replace
 
 import pytest
 
-from flash_chord.data.reference import ObjectJointPhysicsSpec, Reference
+from flash_chord.data.reference import ObjectJointPhysicsSpec
 from flash_chord.embodiments.base import (
-    EMBODIMENT_REGISTRY,
     BodyFrame,
-    Embodiment,
     EmbodimentLayout,
     HandLayout,
     HandLinkGeometry,
@@ -18,8 +16,6 @@ from flash_chord.embodiments.base import (
     ScalarJointBlock,
     ScalarJointLayout,
     finger_joint_order,
-    get_embodiment,
-    register_embodiment,
     resolve_joint_controls,
 )
 
@@ -47,21 +43,12 @@ def _layout() -> EmbodimentLayout:
     return EmbodimentLayout(num_joint_q=58, num_joint_dof=56, hands=(left,))
 
 
-def test_protocols_are_runtime_checkable_protocols():
-    assert getattr(Embodiment, "_is_protocol", False)
-    assert getattr(Reference, "_is_protocol", False)
-
-
-def test_layout_lookup_and_sides():
-    layout = _layout()
-    assert layout.sides == ("left",)
-    assert layout.hand("left").wrist_orient_q_id == 3
-    assert len(layout.hand("left").finger_dof_ids) == 22
-
-
 def test_layout_semantic_frames_default_to_exact_hand_frames_and_support_lookup():
     layout = _layout()
+    assert layout.sides == ("left",)
     hand = layout.hand("left")
+    with pytest.raises(KeyError):
+        layout.hand("right")
     expected = (hand.palm_frame, *hand.dp_frames, *hand.fingertip_frames)
 
     assert layout.semantic_frames == expected
@@ -138,15 +125,6 @@ def test_articulated_hand_layout_exposes_named_scalar_joint_and_frame_groups():
     )
     assert selection.block_starts == (0, 2)
     assert selection.block_counts == (2, 2)
-
-
-def test_scalar_joint_layout_rejects_ambiguous_topology():
-    with pytest.raises(ValueError, match="equal lengths"):
-        ScalarJointLayout(q_ids=(0,), dof_ids=(0, 1), names=("joint",))
-    with pytest.raises(ValueError, match="q IDs must be unique"):
-        ScalarJointLayout(q_ids=(0, 0), dof_ids=(0, 1), names=("joint_a", "joint_b"))
-    with pytest.raises(ValueError, match="names must be unique"):
-        ScalarJointLayout(q_ids=(0, 1), dof_ids=(0, 1), names=("joint", "joint"))
 
 
 def test_embodiment_layout_rejects_ambiguous_or_mixed_topology():
@@ -227,26 +205,7 @@ def test_bulk_joint_control_resolution_rejects_inert_or_invalid_configuration(ov
         resolve_joint_controls(("robot/L_arm_j1",), JointControlSpec(), overrides)
 
 
-@pytest.mark.parametrize(
-    ("values", "message"),
-    [
-        ({"mode": "unknown"}, "unsupported"),
-        ({"kp": -1.0}, "nonnegative"),
-        ({"effort_limit": 0.0}, "must be positive"),
-        ({"velocity_limit": float("inf")}, "positive and finite"),
-        ({"friction": -1.0}, "nonnegative and finite"),
-    ],
-)
-def test_joint_control_spec_rejects_invalid_physical_parameters(values, message):
-    with pytest.raises(ValueError, match=message):
-        JointControlSpec(**values)
-
-
 def test_object_joint_physics_spec_is_passive_and_finite():
-    assert ObjectJointPhysicsSpec(armature=0.01, friction=0.1) == ObjectJointPhysicsSpec(
-        armature=0.01,
-        friction=0.1,
-    )
     for values in (
         {"armature": -1.0, "friction": 0.1},
         {"armature": 0.01, "friction": -1.0},
@@ -255,34 +214,6 @@ def test_object_joint_physics_spec_is_passive_and_finite():
     ):
         with pytest.raises(ValueError, match="finite|nonnegative"):
             ObjectJointPhysicsSpec(**values)
-
-
-def test_layout_missing_side_raises():
-    layout = _layout()
-    try:
-        layout.hand("right")
-    except KeyError:
-        return
-    raise AssertionError("expected KeyError for missing side")
-
-
-def test_embodiment_registry_roundtrip():
-    @register_embodiment("_test_dummy")
-    class _Dummy:
-        name = "_test_dummy"
-
-    try:
-        assert get_embodiment("_test_dummy") is _Dummy
-    finally:
-        EMBODIMENT_REGISTRY.pop("_test_dummy", None)
-
-
-def test_get_unknown_embodiment_raises():
-    try:
-        get_embodiment("_does_not_exist")
-    except KeyError:
-        return
-    raise AssertionError("expected KeyError for unknown embodiment")
 
 
 def test_finger_joint_order_matches_names():

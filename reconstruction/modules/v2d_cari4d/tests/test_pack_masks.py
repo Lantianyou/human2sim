@@ -8,7 +8,6 @@ import h5py
 import imageio.v3 as iio
 import numpy as np
 import pytest
-
 from v2d.cari4d.lib.pack_masks import masks_pack_cari4d_h5
 
 
@@ -27,7 +26,7 @@ def fragmented_video_and_masks(tmp_path):
         path.mkdir()
         for index in range(5):
             mask = np.zeros((12, 16), dtype=np.uint8)
-            mask[index, 1 if path == human_path else 2] = 255
+            mask[index, 1 if path == human_path else 2] = 1 if path == human_path else 255
             iio.imwrite(path / f"{index:06d}.png", mask)
     return video_path, human_path, object_path
 
@@ -35,15 +34,18 @@ def fragmented_video_and_masks(tmp_path):
 def test_pack_masks_without_video_frame_count_metadata(tmp_path, fragmented_video_and_masks):
     video, human, obj = fragmented_video_and_masks
     output_path = tmp_path / "masks.h5"
-    masks_pack_cari4d_h5(video, human, obj, output_path)
+    assert masks_pack_cari4d_h5(video, human, obj, output_path) == output_path.resolve()
     with h5py.File(output_path, "r") as output:
         assert output.attrs["frame_count"] == 5
+        assert output.attrs["schema"] == "v2d.cari4d.wild_masks.v1"
         assert output.attrs["width"] == 16
         assert output.attrs["height"] == 12
         assert set(output["example"]) == {f"{index:06d}-k0.{role}.png" for index in range(5) for role in ("person_mask", "obj_rend_mask")}
         for index in range(5):
-            assert np.array_equal(output[f"example/{index:06d}-k0.person_mask.png"][:], iio.imread(human / f"{index:06d}.png"))
-            assert np.array_equal(output[f"example/{index:06d}-k0.obj_rend_mask.png"][:], iio.imread(obj / f"{index:06d}.png"))
+            for role, column in (("person_mask", 1), ("obj_rend_mask", 2)):
+                expected = np.zeros((12, 16), dtype=np.uint8)
+                expected[index, column] = 255
+                np.testing.assert_array_equal(output[f"example/{index:06d}-k0.{role}.png"][:], expected)
 
 
 def test_pack_masks_still_rejects_missing_mask_frames(tmp_path, fragmented_video_and_masks):

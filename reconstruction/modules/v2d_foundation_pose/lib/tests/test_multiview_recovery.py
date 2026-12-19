@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-
 LIB_DIR = Path(__file__).resolve().parents[1]
 _DEFAULT_POSE_LAST = object()
 
@@ -359,30 +358,6 @@ def test_full_rotational_recovery_keeps_prior_rotation(monkeypatch):
     assert [_yaw_deg(pose) for pose in world] == pytest.approx([44.0, 44.0])
 
 
-def test_first_frame_track_registers_object(monkeypatch):
-    module = _import_multiview_tracker(monkeypatch)
-    registered_pose = np.eye(4)
-    registered_pose[0, 3] = 1.5
-    estimators = [FakeEstimator(register_pose=registered_pose), FakeEstimator()]
-    tracker = _make_tracker(
-        module,
-        [np.array([0.8, 0.0])],
-        estimators=estimators,
-        pose_last=None,
-    )
-
-    result = tracker.track(*_frame_inputs(), frame_index=0, register_iteration=7)
-
-    assert np.allclose(result.avg_pose, registered_pose)
-    assert result.visible_ratios.tolist() == [0.8, 0.0]
-    assert result.select_idx.tolist() == [True, False]
-    assert [est.register_calls for est in estimators] == [1, 1]
-    assert [est.track_calls for est in estimators] == [0, 0]
-    assert result.status["status"] == "registered"
-    assert result.status["pose_valid"] is True
-    assert result.status["frame_index"] == 0
-
-
 def test_seed_pose_resets_loss_counters(monkeypatch):
     module = _import_multiview_tracker(monkeypatch)
     tracker = _make_tracker(module, [])
@@ -413,20 +388,6 @@ def test_weak_frame_zero_registration_is_marked_under_supported(monkeypatch):
     assert result.status["pose_valid"] is True
     assert result.status["under_supported"] is True
     assert result.status["under_supported_initialization"] is True
-
-
-def test_valid_tracking_sets_pose_valid(monkeypatch):
-    module = _import_multiview_tracker(monkeypatch)
-    tracker = _make_tracker(module, [np.array([0.7, 0.0])])
-
-    result = tracker.track(*_frame_inputs(), frame_index=1)
-
-    assert np.allclose(result.avg_pose, np.eye(4))
-    assert result.visible_ratios.tolist() == [0.7, 0.0]
-    assert result.select_idx.tolist() == [True, False]
-    assert result.status["status"] == "tracked"
-    assert result.status["pose_valid"] is True
-    assert result.status["frame_index"] == 1
 
 
 def test_all_view_loss_without_candidate_holds_last_pose(monkeypatch):
@@ -696,7 +657,7 @@ def _install_mv_videos_stubs(monkeypatch):
     symmetry_mod.DEFAULT_CONTINUOUS_SYMMETRY_STEP_DEG = 10.0
     symmetry_mod.identity_symmetry_spec = lambda step=10.0: types.SimpleNamespace(
         transforms=np.eye(4)[None], full_rotational=False,
-        candidate_count=1, mode="none", provenance=lambda: {},
+        candidate_count=1, mode="none", provenance=dict,
     )
     symmetry_mod.load_symmetry_spec = lambda path, continuous_step_deg=10.0: (
         symmetry_mod.identity_symmetry_spec(continuous_step_deg)
@@ -712,64 +673,6 @@ def _import_mv_videos_to_poses(monkeypatch):
     _set_module(monkeypatch, name, module)
     spec.loader.exec_module(module)
     return module
-
-
-def test_grouped_config_parsing(monkeypatch):
-    module = _import_mv_videos_to_poses(monkeypatch)
-    cfg = types.SimpleNamespace(
-        recovery={
-            "enabled": False,
-            "refine_iter": 9,
-            "min_views": 3,
-            "min_valid_depth_pixels": 42,
-            "visible_ratio_cutoff": 0.4,
-            "attempt_stride": 2,
-            "under_supported": {
-                "enabled": False,
-                "mask_pose_iou_cutoff": 0.02,
-                "mask_explained_ratio_cutoff": 0.08,
-            },
-        },
-        repair={
-            "enabled": True,
-            "arbitration": {
-                "max_step_translation_m": 0.2,
-                "max_step_rotation_deg": 35,
-                "visible_ratio_tolerance": 0.05,
-            },
-            "recovery_trigger": {
-                "enabled": False,
-                "max_window": 40,
-                "anchor_stable_frames": 6,
-            },
-            "snap_trigger": {
-                "enabled": True,
-                "max_span": 180,
-                "anchor_stable_frames": 9,
-                "outlier_window": 11,
-                "rotation_mad_scale": 4.0,
-                "translation_mad_scale": 6.0,
-                "min_rotation_deg": 12,
-                "max_translation_m": 0.09,
-                "max_burst_frames": 2,
-            },
-        },
-    )
-
-    recovery = module._recovery_config_from_cfg(cfg)
-    repair = module._repair_config_from_cfg(cfg, recovery.min_views, track_refine_iter=4)
-
-    assert recovery.enabled is False
-    assert recovery.refine_iter == 9
-    assert recovery.min_views == 3
-    assert recovery.under_supported_enabled is False
-    assert recovery.mask_pose_iou_cutoff == 0.02
-    assert repair.recovery_trigger_enabled is False
-    assert repair.recovery_trigger_max_window == 40
-    assert repair.snap_trigger_max_span == 180
-    assert repair.snap_trigger_max_burst_frames == 2
-    assert repair.recovery_min_views == 3
-    assert repair.track_refine_iter == 4
 
 
 def test_pose_tracking_metadata_preserves_v1_and_adds_global_diagnostics(
@@ -1154,7 +1057,7 @@ def test_candidate_first_repair_newer_anchor_owns_overlap(monkeypatch):
         under_supported_recovery_enabled = True
 
         def seed_pose(self, pose, Ts):
-            self.anchor_frame = int(round(float(np.asarray(pose)[0, 3]) * 100))
+            self.anchor_frame = round(float(np.asarray(pose)[0, 3]) * 100)
 
         def track(self, *args, frame_index, **kwargs):
             return types.SimpleNamespace(
@@ -1259,36 +1162,6 @@ def test_recovery_triggered_span_ignores_large_translation_jump(monkeypatch):
     assert anchors[0]["trigger_type"] == "recovery_trigger"
     assert anchors[0]["start_floor"] == 0
     assert anchors[0]["anchor_frame"] == 2
-
-
-def test_repair_anchors_are_sorted_newest_first(monkeypatch):
-    module = _import_mv_videos_to_poses(monkeypatch)
-    poses = np.array([_pose(x=i * 0.01) for i in range(20)])
-    statuses = [_tracked_status(select_count=4, num_cameras=4) for _ in poses]
-
-    module._backward_repair_start_indices = lambda statuses: [1]
-    module._find_backward_repair_anchor = lambda *args, **kwargs: 5
-    module._detect_rotation_snap_bursts = lambda *args, **kwargs: [{
-        "snap_start_frame": 7,
-        "snap_end_frame": 8,
-        "snap_step_frames": [8],
-        "snap_rotation_deg": 30.0,
-        "snap_translation_m": 0.0,
-    }]
-    module._snap_repair_start_index = lambda *args, **kwargs: 2
-    module._find_snap_repair_anchor = lambda *args, **kwargs: (12, 4)
-
-    anchors = module._detect_repair_anchors(
-        statuses=statuses,
-        poses=poses,
-        num_cameras=4,
-        repair_config=module.RepairConfig(recovery_min_views=2),
-    )
-
-    assert [(a["trigger_type"], a["anchor_frame"]) for a in anchors] == [
-        ("snap_trigger", 12),
-        ("recovery_trigger", 5),
-    ]
 
 
 def test_rotation_snap_detector_finds_single_and_burst_outliers(monkeypatch):

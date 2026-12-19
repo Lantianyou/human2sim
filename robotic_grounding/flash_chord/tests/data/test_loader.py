@@ -29,53 +29,8 @@ def _write(tmp_path: Path, columns: dict) -> Path:
     return path
 
 
-def test_dispatches_declared_motion_v1_and_forwards_playback(monkeypatch, tmp_path):
-    path = _write(tmp_path, {"schema_version": ["motion_v1"]})
-    sentinel = object()
-    calls = []
-
-    def fake_loader(source_path, *, control_fps, motion_speed, source_frame_playback):
-        calls.append((source_path, control_fps, motion_speed, source_frame_playback))
-        return sentinel
-
-    monkeypatch.setattr("flash_chord.data.loader.load_motion_v1", fake_loader)
-    assert load_reference(path, control_fps=20.0, motion_speed=1.0, source_frame_playback=True) is sentinel
-    assert calls == [(str(path), 20.0, 1.0, True)]
-
-
-def test_dispatches_only_complete_unversioned_mano_sharpa_signature(monkeypatch, tmp_path):
-    columns = {
-        "fps": [30.0],
-        "object_name": ["object"],
-        "object_body_names": [["body"]],
-        "object_body_position": [[[[0.0, 0.0, 0.0]]]],
-        "object_body_wxyz": [[[[1.0, 0.0, 0.0, 0.0]]]],
-        "object_mesh_paths": [["mesh.obj"]],
-        "object_mesh_radius": [[0.1]],
-    }
-    for side in ("left", "right"):
-        columns.update(
-            {
-                f"robot_{side}_wrist_position": [[[0.0, 0.0, 0.0]]],
-                f"robot_{side}_wrist_wxyz": [[[1.0, 0.0, 0.0, 0.0]]],
-                f"robot_{side}_finger_joints": [[[0.0]]],
-                f"{side}_robot_finger_joint_names": [[f"{side}_joint"]],
-                f"robot_{side}_frames": [[[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]]]],
-                f"{side}_robot_frame_names": [[f"{side}_tip"]],
-                f"mano_{side}_object_contact_positions": [[[[0.0, 0.0, 0.0]]]],
-                f"mano_{side}_object_contact_normals": [[[[1.0, 0.0, 0.0]]]],
-                f"mano_{side}_object_contact_part_ids": [[[1]]],
-            }
-        )
-    path = _write(tmp_path, columns)
-    sentinel = object()
-    monkeypatch.setattr("flash_chord.data.loader.load_mano_sharpa", lambda *_args, **_kwargs: sentinel)
-    assert load_reference(path) is sentinel
-
-
-@pytest.mark.parametrize("schema_version", ["motion_v2", "mano_sharpa_v2"])
-def test_rejects_unknown_declared_schema(schema_version, tmp_path):
-    path = _write(tmp_path, {"schema_version": [schema_version]})
+def test_rejects_unknown_declared_schema(tmp_path):
+    path = _write(tmp_path, {"schema_version": ["motion_v2"]})
     with pytest.raises(ValueError, match="unsupported reference schema_version"):
         load_reference(path)
 

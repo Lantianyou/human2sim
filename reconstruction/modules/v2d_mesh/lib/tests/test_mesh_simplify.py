@@ -3,45 +3,27 @@
 import numpy as np
 import pytest
 import trimesh
-
 from v2d.mesh.lib.mesh import Mesh
 from v2d.mesh.lib.mesh_simplify import mesh_simplify
 
 
-def test_simplify_reduces_face_count(sphere_mesh):
-    original_faces = len(sphere_mesh.faces)
+def test_simplify_by_factor_preserves_input(sphere_mesh):
+    faces = sphere_mesh.faces.copy()
     result = mesh_simplify(sphere_mesh, factor=0.25)
-    assert len(result.faces) < original_faces
+    assert isinstance(result, Mesh)
+    # Quadric decimation can stop slightly above or below the target.
+    assert len(result.faces) == pytest.approx(len(faces) * 0.25, rel=0.1)
+    np.testing.assert_array_equal(sphere_mesh.faces, faces)
 
 
-def test_simplify_face_count_arg(sphere_mesh):
-    target = 50
-    result = mesh_simplify(sphere_mesh, face_count=target)
-    # Quadric decimation may not hit exactly target, but should be in the ballpark.
-    assert len(result.faces) <= target * 2
-
-
-def test_simplify_factor_arg(sphere_mesh):
-    original = len(sphere_mesh.faces)
-    result = mesh_simplify(sphere_mesh, factor=0.1)
-    assert len(result.faces) < original * 0.5
-
-
-def test_simplify_default_is_ten_percent(sphere_mesh):
-    original = len(sphere_mesh.faces)
+def test_simplify_default_keeps_ten_percent(sphere_mesh):
     result = mesh_simplify(sphere_mesh)
-    assert len(result.faces) < original * 0.5
+    assert len(result.faces) == pytest.approx(len(sphere_mesh.faces) * 0.1, rel=0.1)
 
 
 def test_simplify_face_count_takes_priority(sphere_mesh):
-    target = 40
-    result = mesh_simplify(sphere_mesh, face_count=target, factor=0.9)
-    assert len(result.faces) <= target * 2
-
-
-def test_simplify_returns_mesh_type(sphere_mesh):
-    result = mesh_simplify(sphere_mesh, factor=0.5)
-    assert isinstance(result, Mesh)
+    result = mesh_simplify(sphere_mesh, face_count=40, factor=0.9)
+    assert len(result.faces) == pytest.approx(40, abs=4)
 
 
 def test_simplify_preserves_vertex_colors():
@@ -53,11 +35,4 @@ def test_simplify_preserves_vertex_colors():
     mesh = Mesh.from_trimesh(tm)
 
     result = mesh_simplify(mesh, factor=0.2)
-    assert result.vertex_colors is not None
-    assert result.vertex_colors.shape[0] == len(result.vertices)
-
-
-def test_simplify_does_not_mutate_input(sphere_mesh):
-    original_face_count = len(sphere_mesh.faces)
-    mesh_simplify(sphere_mesh, factor=0.1)
-    assert len(sphere_mesh.faces) == original_face_count
+    np.testing.assert_array_equal(result.vertex_colors, np.tile(colors[0], (len(result.vertices), 1)))

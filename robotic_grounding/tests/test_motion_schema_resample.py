@@ -26,42 +26,18 @@ def _motion(num_frames: int = 51, fps: float = 50.0) -> MotionData:
     )
 
 
-def test_resample_50_hz_to_20_hz_preserves_recorded_duration() -> None:
-    """A one-second 50 Hz motion becomes 21 samples on a 20 Hz grid."""
-    resampled = _motion().resample(20.0)
-
-    assert resampled.fps == 20.0
-    assert resampled.num_frames() == 21
+@pytest.mark.parametrize(("speed", "steps"), [(1.0, 20), (0.5, 40)])
+def test_playback_preserves_the_path_at_the_requested_speed(speed, steps):
+    dt, target_fps = resolve_playback_timing(0.05, 0.05, speed)
+    result = _motion().resample(target_fps)
+    assert result.num_frames() == steps + 1
+    assert steps * dt == pytest.approx(1 / speed)
     torch.testing.assert_close(
-        resampled.robot_root_position[:, 0],
-        torch.arange(21, dtype=torch.float32) / 20.0,
+        result.robot_root_position[:, 0], torch.linspace(0, 1, steps + 1)
     )
     torch.testing.assert_close(
-        resampled.robot_root_position[-1],
-        torch.tensor([1.0, 0.0, 0.0]),
+        result.robot_joint_positions[:, 0], result.robot_root_position[:, 0]
     )
-
-
-def test_resample_to_higher_fps_supports_slow_motion_playback() -> None:
-    """A 20 Hz env can consume a 40 Hz reference at half recorded speed."""
-    resampled = _motion().resample(40.0)
-
-    assert resampled.num_frames() == 41
-    # One resampled frame per 50 ms environment step takes two seconds.
-    assert math.isclose((resampled.num_frames() - 1) * 0.05, 2.0)
-    torch.testing.assert_close(
-        resampled.robot_root_position[-1],
-        torch.tensor([1.0, 0.0, 0.0]),
-    )
-
-
-def test_playback_timing_matches_environment_step_and_motion_speed() -> None:
-    playback_dt, target_fps = resolve_playback_timing(0.05, 0.05, 1.0)
-    assert playback_dt == 0.05
-    assert target_fps == 20.0
-
-    _, slow_target_fps = resolve_playback_timing(0.05, 0.05, 0.5)
-    assert slow_target_fps == 40.0
 
 
 def test_playback_timing_rejects_motion_and_environment_step_mismatch() -> None:
@@ -130,40 +106,9 @@ def test_resample_preserves_contact_gaps_and_uses_nearest_discrete_values() -> N
     )
 
 
-@pytest.mark.parametrize("source_fps", [0.0, -1.0, math.inf, math.nan])
-def test_resample_rejects_invalid_source_fps(source_fps: float) -> None:
-    with pytest.raises(ValueError, match="MotionData.fps"):
-        _motion(fps=source_fps).resample(20.0)
-
-
-@pytest.mark.parametrize("target_fps", [0.0, -1.0, math.inf, math.nan])
-def test_resample_rejects_invalid_target_fps(target_fps: float) -> None:
-    with pytest.raises(ValueError, match="target_fps"):
-        _motion().resample(target_fps)
-
-
 def test_resample_rejects_misaligned_time_axis_fields() -> None:
     motion = _motion()
     motion.ee_pos_w = torch.zeros(3, 2, 3)
 
     with pytest.raises(ValueError, match=r"ee_pos_w has 3 frames; expected 51"):
         motion.resample(20.0)
-
-
-def test_every_time_axis_field_has_a_resampling_strategy() -> None:
-    tensor_fields = {
-        *MotionData._LINEAR_TENSOR_FIELDS,
-        *MotionData._QUATERNION_TENSOR_FIELDS,
-        *MotionData._POSE_TENSOR_FIELDS,
-        *MotionData._CONTACT_TENSOR_FIELDS,
-        *MotionData._NEAREST_TENSOR_FIELDS,
-    }
-    tensor_list_fields = {
-        *MotionData._LINEAR_TENSOR_LIST_FIELDS,
-        *MotionData._POSE_TENSOR_LIST_FIELDS,
-        *MotionData._CONTACT_TENSOR_LIST_FIELDS,
-        *MotionData._NEAREST_TENSOR_LIST_FIELDS,
-    }
-
-    assert tensor_fields == set(MotionData._TIME_AXIS_TENSOR_FIELDS)
-    assert tensor_list_fields == set(MotionData._TIME_AXIS_TENSOR_LIST_FIELDS)

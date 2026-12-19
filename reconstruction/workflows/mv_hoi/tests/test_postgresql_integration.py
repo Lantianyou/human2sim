@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import os
-from pathlib import Path
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
-
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 from orchestration import database, db
+from orchestration.schema import METADATA
 
 
 @pytest.fixture
@@ -42,16 +42,9 @@ def postgresql_database() -> str:
         probe = database.create_database_engine(target_url)
         with probe.connect() as connection:
             assert connection.execute(text("SELECT current_schema()")).scalar_one() == schema
-            assert connection.execute(text(
-                """SELECT COUNT(*) FROM information_schema.tables
-                   WHERE table_schema=current_schema()
-                     AND table_type='BASE TABLE'"""
-            )).scalar_one() == 13
-            assert connection.execute(text(
-                """SELECT COUNT(*) FROM information_schema.views
-                   WHERE table_schema=current_schema()
-                     AND table_name='sequence_status'"""
-            )).scalar_one() == 1
+            inspector = inspect(connection)
+            assert set(inspector.get_table_names(schema=schema)) == set(METADATA.tables) | {"alembic_version"}
+            assert "sequence_status" in inspector.get_view_names(schema=schema)
         probe.dispose()
         yield target_url
     finally:

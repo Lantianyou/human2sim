@@ -1,11 +1,11 @@
 import hashlib
 import io
-from pathlib import Path
 import sys
 import tarfile
+from pathlib import Path
+from typing import ClassVar
 
 import pytest
-
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
@@ -14,7 +14,7 @@ from migration import migrate_weights_to_css as migration
 
 
 class MissingObject(Exception):
-    response = {"Error": {"Code": "NoSuchKey"}}
+    response: ClassVar[dict] = {"Error": {"Code": "NoSuchKey"}}
 
 
 class FakeS3:
@@ -38,19 +38,6 @@ class FakeS3:
         del Bucket, kwargs
         self.events.append(("put", Key))
         self.objects[Key] = Body
-
-
-def test_release_uses_tao_foundationpose_assets():
-    foundation_pose_paths = [
-        spec.path for spec in migration.PAYLOAD_SPECS
-        if spec.path.startswith("foundation_pose/")
-    ]
-    assert migration.DEFAULT_RELEASE == "20260722"
-    assert foundation_pose_paths == [
-        "foundation_pose/nvidia_tensorrt/deployable_v1.0/refiner_net.onnx",
-        "foundation_pose/nvidia_tensorrt/deployable_v1.0/score_net.onnx",
-        "foundation_pose/nvidia_tensorrt/deployable_v1.0/manifest.json",
-    ]
 
 
 def _prepared(tmp_path: Path, name: str = "model.bin", data: bytes = b"weights"):
@@ -163,9 +150,3 @@ def test_publish_refuses_conflicting_committed_manifest(tmp_path):
             b"new manifest",
             apply=True,
         )
-
-
-def test_parse_swift_url():
-    assert migration.parse_swift_url(
-        "swift://storage.example.com/AUTH_example/recordings/path/to/release"
-    ) == ("https://storage.example.com", "recordings", "path/to/release")

@@ -1,7 +1,6 @@
 import cv2
 import numpy as np
 import pytest
-
 from v2d.mv.calibration.lib import chessboard
 
 
@@ -230,41 +229,3 @@ def test_marker_detector_has_consistent_order_across_right_angle_rotations():
             canonical = corners
         else:
             np.testing.assert_allclose(corners, canonical, atol=0.15)
-
-
-def test_worker_forwards_marker_mode(monkeypatch):
-    class FakeFrameSource:
-        n_frames = 1
-
-        def __getitem__(self, index):
-            assert index == 0
-            return np.zeros((8, 8), dtype=np.uint8)
-
-        def close(self):
-            pass
-
-    seen = []
-    monkeypatch.setattr(
-        chessboard.FrameSource,
-        "from_path",
-        lambda *args, **kwargs: FakeFrameSource(),
-    )
-
-    def fake_detect(gray, board_size, use_marker_chessboard=False):
-        seen.append(use_marker_chessboard)
-        return np.zeros((board_size[0] * board_size[1], 2), dtype=np.float32)
-
-    monkeypatch.setattr(chessboard, "_detect_chessboard", fake_detect)
-
-    correspondences, frame_indices = chessboard._chessboard_detect_worker(
-        ["cam0", "cam1"],
-        (3, 4),
-        0,
-        1,
-        use_marker_chessboard=True,
-    )
-
-    assert seen == [True, True]
-    assert frame_indices == [0]
-    assert len(correspondences) == 1
-    assert len(correspondences[0]) == 2

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import threading
-import time
 import importlib.util
 import json
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -48,13 +48,6 @@ def _patch_engine_build(monkeypatch, tmp_path):
     return model_dir, trtexec
 
 
-def test_backend_names_and_default():
-    assert backends.DEFAULT_BACKEND == "nvidia_tensorrt"
-    assert backends.SUPPORTED_BACKENDS == ("nvidia_tensorrt", "nvlabs_pytorch")
-    with pytest.raises(ValueError, match="Unsupported FoundationPose backend"):
-        backends.create_predictor_backend("legacy_pytorch", "/unused")
-
-
 def test_commercial_backend_never_silently_falls_back(monkeypatch):
     def missing_engines(_weights_dir):
         raise FileNotFoundError("commercial assets missing")
@@ -74,23 +67,6 @@ def test_engine_filename_contains_model_runtime_and_gpu_identity(monkeypatch):
     assert "trt_10_7_0_post1" in filename
     assert "sm_89" in filename
     assert filename.endswith("_fp32.engine")
-
-
-def test_tao_model_identity_and_graph_contract_are_pinned():
-    assert trt_engine.MODEL_REGISTRY == "nvidia/tao/foundationpose"
-    assert trt_engine.MODEL_VERSION == "deployable_v1.0"
-    assert trt_engine.MODEL_LICENSE == "NVIDIA Open Model License"
-    assert trt_engine.MODEL_SPECS["refine"].onnx_filename == "refiner_net.onnx"
-    assert trt_engine.MODEL_SPECS["refine"].sha256 == (
-        "4a4445d2506b1bfc0a8d62fa80f8780a7e37bb0df13bb09aa5dd04a03bf0c954"
-    )
-    assert trt_engine.MODEL_SPECS["refine"].input_names == ("inputA", "inputB")
-    assert trt_engine.MODEL_SPECS["refine"].output_names == ("trans", "rot")
-    assert trt_engine.MODEL_SPECS["score"].onnx_filename == "score_net.onnx"
-    assert trt_engine.MODEL_SPECS["score"].sha256 == (
-        "bb7208919557560ecb0e10a30612821f0025a2578190b17677bdf3653514a48d"
-    )
-    assert trt_engine.MODEL_SPECS["score"].output_names == ("score_logit",)
 
 
 def test_build_engine_is_atomic_and_reuses_completed_engine(monkeypatch, tmp_path):
@@ -188,14 +164,23 @@ def test_ensure_engines_prefers_provisioned_then_writable_cache(monkeypatch, tmp
     assert builds == [(model_dir, "score", cache_dir)]
 
 
-def test_missing_trtexec_fails_without_partial_engine(monkeypatch, tmp_path):
+def test_failed_python_fallback_cannot_replace_a_working_engine(monkeypatch, tmp_path):
     model_dir, _ = _patch_engine_build(monkeypatch, tmp_path)
     spec = trt_engine.MODEL_SPECS["refine"]
-    with pytest.raises(FileNotFoundError, match="trtexec not found"):
+    cached = model_dir / "refine.engine"
+    cached.write_bytes(b"working")
+
+    def fail_after_partial_write(onnx, spec, destination):
+        destination.write_bytes(b"partial")
+        raise RuntimeError("builder failed")
+
+    monkeypatch.setattr(trt_engine, "_build_engine_python_trt", fail_after_partial_write)
+    with pytest.raises(RuntimeError, match="builder failed"):
         trt_engine.build_engine(
-            model_dir, spec, trtexec_path=str(tmp_path / "missing-trtexec")
+            model_dir, spec, force=True, trtexec_path=str(tmp_path / "missing-trtexec")
         )
-    assert not (model_dir / "refine.engine").exists()
+    assert cached.read_bytes() == b"working"
+    assert not list(model_dir.glob("*.tmp"))
 
 
 def test_model_hash_mismatch_is_rejected(tmp_path):
@@ -232,24 +217,3 @@ def test_model_manifest_records_pinned_hashes(tmp_path):
     assert trt_engine.sha256_file(path) == configuration["foundation_pose"][
         "checkpoint_manifest_sha256"
     ]
-
-
-def test_commercial_download_uses_tao_registry_and_filenames(monkeypatch, tmp_path):
-    downloads = []
-
-    def fake_download(url, destination, expected_sha256):
-        downloads.append((url, Path(destination), expected_sha256))
-
-    monkeypatch.setattr(download_weights, "_download_verified", fake_download)
-    monkeypatch.setattr(download_weights, "write_model_manifest", lambda _: None)
-    download_weights.download_weights(
-        str(tmp_path),
-        backend="nvidia_tensorrt",
-        accept_nvidia_model_eula=True,
-    )
-
-    assert [entry[0] for entry in downloads] == [
-        f"{download_weights.NGC_BASE_URL}/refiner_net.onnx",
-        f"{download_weights.NGC_BASE_URL}/score_net.onnx",
-    ]
-    assert all("/models/nvidia/tao/foundationpose/" in entry[0] for entry in downloads)

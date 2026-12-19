@@ -1,12 +1,10 @@
 """Exercise the integration with local upstream-format data, without model calls."""
 
-import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
+import runpy
 
 import numpy as np
 
-from tools.e2e import cli
 from tools.e2e.config import load_config, update_stage_config
 from tools.e2e.simfoundry import compile_scene
 from tools.e2e.stages import (
@@ -21,7 +19,11 @@ from tools.e2e.tests.test_e2e import Fixture
 class SimFoundryTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.cfg = self.make_ready_config()
+        self.video = self.root / "source.mp4"
+        self.video.write_bytes(b"video")
+        self.cfg = update_stage_config(
+            self.cfg, "reconstruct", {"video": self.video}, inputs={"video": self.video}
+        )
         self.result = self.cfg.host_path("bundle") / "result.npz"
         self.result.parent.mkdir(parents=True)
         self.placement = self.cfg.run_root / "vega_retarget_qa/tissue_box_simple_vega_sharpa_ik.npz"
@@ -72,13 +74,6 @@ class SimFoundryTests(Fixture):
             "fixed": ["iter_2"],
             "scale": 0.5,
         }
-
-    def run_cli(self, *args, expected=0):
-        log = io.StringIO()
-        with redirect_stderr(log), redirect_stdout(log):
-            code = cli.main(["--config", str(self.cfg.path), *args])
-        self.assertEqual(code, expected, log.getvalue())
-        return log.getvalue()
 
     def test_dry_run_explicit_upstream_only(self):
         ordinary = self.run_cli("reconstruct", "--dry-run")
@@ -177,7 +172,25 @@ class SimFoundryTests(Fixture):
             self.assertIsNone(meta["plane"])
         checkpoint = self.root / "policy.safetensors"
         checkpoint.write_bytes(b"stub")
-        cfg = update_stage_config(cfg, "collect", {}, inputs={"rl_checkpoint": checkpoint})
+        cfg = update_stage_config(
+            cfg,
+            "collect",
+            {},
+            inputs={"rl_checkpoint": checkpoint},
+            workflow={
+                "pilot_attempts": 4,
+                "target_successes": 3,
+                "measured_success_rate": 0.75,
+                "frames_per_episode": 20,
+                "collection_safety_factor": 1.1,
+                "collection_max_steps": 600,
+                "reset_arm_noise_rad": 0,
+                "reset_finger_noise_rad": 0,
+                "reset_object_xy_noise_m": 0,
+                "reset_object_yaw_noise_rad": 0,
+                "render_envs": 1,
+            },
+        )
         stages = [
             simulate_stages(cfg, "vega", rl_backend="virtuoso")[0],
             train_expert_stages(cfg, "vega", rl_backend="virtuoso", max_iterations=64, num_envs=1)[0],
@@ -185,10 +198,25 @@ class SimFoundryTests(Fixture):
             next(s for s in collect_stages(cfg) if "scripts/export_rollouts.py" in s.commands[0].argv),
         ]
         for stage in stages:
-            command = " ".join(stage.commands[0].argv)
-            self.assertIn(str(self.output), command)
             self.assertIn(self.output, stage.inputs)
-            self.assertNotIn(str(mesh), command)
+            self.assertNotIn(mesh, stage.inputs)
+
+        def parse(stage, entry):
+            launch = stage.commands[0]
+            parser = runpy.run_path(str(launch.cwd / entry))["build_parser"]()
+            return parser.parse_args(launch.argv[launch.argv.index(entry) + 1 :])
+
+        # The actual CLI parsers enforce required and mutually exclusive scene options.
+        training = parse(stages[1], "scripts/train.py")
+        self.assertEqual(training.simfoundry_scene, self.output)
+        self.assertEqual(training.contract, cfg.host_path("embodiment_contract"))
+        for stage in stages[2:]:
+            rollout = parse(stage, "scripts/export_rollouts.py")
+            self.assertEqual(rollout.parquet, training.parquet)
+            self.assertEqual(rollout.contract, training.contract)
+            self.assertEqual(rollout.simfoundry_scene, training.simfoundry_scene)
+            self.assertEqual(rollout.checkpoint, checkpoint)
+
         self.placement.write_bytes(b"new retarget")
         with self.assertRaisesRegex(ValueError, "Recompile"):
             simulate_stages(cfg, "vega", rl_backend="virtuoso")
