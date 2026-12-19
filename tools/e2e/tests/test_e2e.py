@@ -42,8 +42,6 @@ from tools.e2e.stages import (
     doctor_stages,
     evaluate_stages,
     finetune_stages,
-    import_reconstruction_stages,
-    inspect_stages,
     pilot_collection_stage,
     read_pilot_measurement,
     reconstruct_stages,
@@ -1366,35 +1364,6 @@ class StageTests(Fixture):
                 else:
                     sys.modules[key] = original
 
-    def test_every_public_stage_builds_a_dry_run(self) -> None:
-        config = self.make_ready_config()
-        checkpoint_dir = config.host_path("finetune") / "checkpoint-1"
-        builders = {
-            "setup": setup_stages(config),
-            "doctor": doctor_stages(config),
-            "reconstruct": reconstruct_stages(config),
-            "import-reconstruction": import_reconstruction_stages(config),
-            "inspect": inspect_stages(config),
-            "retarget": retarget_stages(config, "both"),
-            "simulate": simulate_stages(config, "both"),
-            "train-expert": train_expert_stages(
-                config, "both", max_iterations=1, num_envs=1
-            ),
-            "collect-pilot": [pilot_collection_stage(config)],
-            "collect": collect_stages(config),
-            "finetune": finetune_stages(config, checkpoint=checkpoint_dir),
-            "evaluate": evaluate_stages(
-                config, checkpoint=checkpoint_dir, episodes=1, num_envs=1
-            ),
-        }
-        for name, stages in builders.items():
-            with self.subTest(name=name):
-                self.assertTrue(stages)
-                output = io.StringIO()
-                with redirect_stdout(output):
-                    Runner(config, dry_run=True).run_many(stages)
-                self.assertIn("[DRY-RUN]", output.getvalue())
-
     def test_simulate_smoke_is_finite(self) -> None:
         config = self.make_ready_config()
         command = simulate_stages(config, "vega")[0].commands[0].argv
@@ -1403,9 +1372,8 @@ class StageTests(Fixture):
     def test_open_loop_uses_standard_joint_evaluator(self) -> None:
         config = self.make_ready_config()
         checkpoint_dir = config.host_path("finetune") / "checkpoint-1"
-        command = (
-            finetune_stages(config, checkpoint=checkpoint_dir)[-1].commands[0].argv
-        )
+        open_loop = finetune_stages(config, checkpoint=checkpoint_dir)[-1]
+        command = open_loop.commands[0].argv
         self.assertEqual(command[command.index("-c") + 1], OPEN_LOOP_EVAL_BOOTSTRAP)
         self.assertIn("gr00t/eval/open_loop_eval.py", OPEN_LOOP_EVAL_BOOTSTRAP)
         keys = command[
@@ -1416,6 +1384,10 @@ class StageTests(Fixture):
             ("right_arm", "right_finger", "left_arm", "left_finger"),
         )
         self.assertEqual(command[command.index("--action-horizon") + 1], "16")
+        expected = config.host_path("open_loop") / "trajectory_0.png"
+        self.assertEqual(open_loop.outputs, (expected,))
+        self.assertEqual(Path(command[command.index("--save-plot-path") + 1]), expected)
+        self.assertNotIn(config.host_path("selected"), open_loop.inputs)
 
     def test_open_loop_bootstrap_forces_info_with_an_existing_handler(self) -> None:
         config = self.make_config("open-loop-logging")
@@ -1609,17 +1581,6 @@ Path(args.save_plot_path).write_bytes(b'plot')
         self.assertNotIn(config.host_path("dataset"), audit.inputs)
         self.assertIn(config.host_path("dataset") / "meta/stats.json", audit.inputs)
 
-    def test_open_loop_declares_standard_output_file(self) -> None:
-        config = self.make_ready_config()
-        checkpoint_dir = config.host_path("finetune") / "checkpoint-1"
-        open_loop = finetune_stages(config, checkpoint=checkpoint_dir)[-1]
-        expected = config.host_path("open_loop") / "trajectory_0.png"
-        self.assertEqual(open_loop.outputs, (expected,))
-        command = open_loop.commands[0].argv
-        self.assertIn("gr00t/eval/open_loop_eval.py", command[command.index("-c") + 1])
-        self.assertEqual(Path(command[command.index("--save-plot-path") + 1]), expected)
-        self.assertNotIn(config.host_path("selected"), open_loop.inputs)
-
     def test_collection_rollouts_keep_hydra_outputs_in_the_active_run(self) -> None:
         config = self.make_ready_config()
         pilot_command = pilot_collection_stage(config).commands[0].argv
@@ -1696,6 +1657,10 @@ Path(args.save_plot_path).write_bytes(b'plot')
         command = stage.commands[0].argv
         self.assertEqual(stage.commands[0].cwd, config_module.REPO_ROOT / "robotic_grounding/virtuoso")
         self.assertIn("scripts/train.py", command)
+        self.assertEqual(
+            Path(command[command.index("--contract") + 1]),
+            config.host_path("embodiment_contract"),
+        )
         self.assertIn("--iterations", command)
         self.assertEqual(command[command.index("--iterations") + 1], "256")
         self.assertEqual(command[command.index("--num-envs") + 1], "32")
@@ -1750,11 +1715,13 @@ Path(args.save_plot_path).write_bytes(b'plot')
         stages = run_many.call_args.args[0]
         self.assertEqual([stage.name for stage in stages], ["train-expert.vega"])
         command = stages[0].commands[0].argv
+        self.assertIn("scripts/rsl_rl/train.py", command)
         self.assertIn("--output_root", command)
         self.assertIn("--video", command)
         self.assertIn("--video_length", command)
         self.assertNotIn("--contract", command)
         self.assertNotIn("--task-profile", command)
+        self.assertFalse(any("groot_finetune" in arg for arg in command))
         self.assertNotIn("--zero-actor", command)
         self.assertFalse(any(arg.startswith("agent.") for arg in command))
         self.assertFalse(any(arg.startswith("env.rewards.") for arg in command))

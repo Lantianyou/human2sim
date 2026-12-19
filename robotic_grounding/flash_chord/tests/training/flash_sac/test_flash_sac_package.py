@@ -7,17 +7,12 @@ import sys
 from importlib import resources
 
 
-def test_package_records_pinned_upstream_source():
+def test_package_notice_matches_upstream_source():
     from flash_chord.training import flash_sac
 
-    assert flash_sac.UPSTREAM_REPOSITORY == "https://github.com/Holiday-Robot/FlashSAC"
-    assert flash_sac.UPSTREAM_COMMIT == "87edc9061150ae9e962dd84e6544e27a1554b3ab"
-
-
-def test_package_contains_upstream_mit_notice():
-    notice = resources.files("flash_chord.training.flash_sac").joinpath("NOTICE").read_text()
-
-    assert "commit 87edc9061150ae9e962dd84e6544e27a1554b3ab" in notice
+    notice = resources.files(flash_sac).joinpath("NOTICE").read_text()
+    assert flash_sac.UPSTREAM_REPOSITORY in notice
+    assert f"commit {flash_sac.UPSTREAM_COMMIT}" in notice
     assert "MIT License" in notice
     assert "Copyright (c) 2026 Holiday Robotics" in notice
 

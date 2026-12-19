@@ -98,6 +98,8 @@ def test_converts_exact_contract(tmp_path: Path) -> None:
     info = json.loads((output / "meta/info.json").read_text())
     assert info["robot_type"] == "vega_sharpa_joint"
     assert info["task_profile"] == PROFILE.task_id
+    task = json.loads((output / "meta/tasks.jsonl").read_text())
+    assert task["task"] == PROFILE.instruction
     table = pq.read_table(output / "data/chunk-000/episode_000000.parquet")
     assert table.num_rows == 5
 

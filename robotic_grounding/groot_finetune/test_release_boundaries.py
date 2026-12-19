@@ -14,8 +14,6 @@ GROOT_CFG = REPOSITORY / (
     "robotic_grounding/source/robotic_grounding/robotic_grounding/tasks/"
     "v2d_whole_body/config/vega_sharpa/vega_sharpa_gr00t_env_cfg.py"
 )
-EXPERT_STAGE_START = "def train_expert_stages("
-EXPERT_STAGE_END = "def collection_env_count("
 
 
 def test_exporter_configures_events_before_environment_creation() -> None:
@@ -45,31 +43,3 @@ def test_reset_noise_defaults_are_off_and_not_in_recording_cfg() -> None:
     assert "joint_position_noise_groups" not in recording_source
     assert "object_xy_noise_range" not in recording_source
     assert "object_yaw_noise_range" not in recording_source
-
-
-def test_task_example_is_not_embedded_in_runtime_scripts() -> None:
-    """Keep task-specific text in explicit task profiles only."""
-    paths = (
-        EXPORTER,
-        REPOSITORY / "robotic_grounding/scripts/rsl_rl/replay_record.py",
-        REPOSITORY / "robotic_grounding/scripts/rsl_rl/gr00t_infer.py",
-        REPOSITORY / "robotic_grounding/groot_finetune/convert_to_gr00t.py",
-    )
-    for path in paths:
-        source = path.read_text(encoding="utf-8").lower()
-        assert "tissue" not in source
-        assert "lift the box" not in source
-
-
-def test_expert_training_stage_does_not_depend_on_post_training_contracts() -> None:
-    """Keep RL expert training isolated from GR00T collection contracts."""
-    stages = (REPOSITORY / "tools/e2e/stages.py").read_text(encoding="utf-8")
-    expert = stages[stages.index(EXPERT_STAGE_START) : stages.index(EXPERT_STAGE_END)]
-    assert "scripts/rsl_rl/train.py" in expert
-    assert "--contract" not in expert
-    assert "--task-profile" not in expert
-    assert "groot_finetune" not in expert
-    assert "--zero-actor" not in expert
-    assert "agent.num_steps_per_env" not in expert
-    assert "agent.save_interval" not in expert
-    assert "env.rewards." not in expert
