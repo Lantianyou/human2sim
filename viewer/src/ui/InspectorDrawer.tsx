@@ -226,7 +226,7 @@ export function InspectorDrawer() {
           checked={layers.objectAsGaussians}
           onCheckedChange={() => toggleLayer('objectAsGaussians')}
           label="Object as 3DGS"
-          disabled={!dataset?.objectSplats}
+          disabled={!dataset?.objectSplats && !dataset?.objectSplatUrl}
           description="Compare GenIA splats vs PBR GLB"
         />
         <StudioSwitch

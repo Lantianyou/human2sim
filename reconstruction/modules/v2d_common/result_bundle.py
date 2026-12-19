@@ -202,8 +202,25 @@ def _transform_obj_in_place(obj_path: str, transform: np.ndarray) -> None:
     os.replace(tmp_path, obj_path)
 
 
+def _transform_splat_axes(
+    quats: np.ndarray, log_scales: np.ndarray, linear: np.ndarray, rotation: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map ellipsoids to the tracked mesh frame, retaining a right-handed basis."""
+    stretch = rotation.T @ linear
+    scale = np.trace(stretch) / 3
+    if np.allclose(stretch, scale * np.eye(3), rtol=1e-6, atol=1e-12):
+        q = Rotation.from_matrix(rotation).as_quat()[[3, 0, 1, 2]]
+        return _quat_wxyz_mul(q, quats), log_scales + np.log(scale)
+
+    # A rotated ellipsoid under non-uniform scale needs new principal axes.
+    axes = Rotation.from_quat(quats[:, [1, 2, 3, 0]]).as_matrix()
+    basis, widths, _ = np.linalg.svd(linear @ (axes * np.exp(log_scales[:, None, :])))
+    basis[np.linalg.det(basis) < 0, :, -1] *= -1
+    return Rotation.from_matrix(basis).as_quat()[:, [3, 0, 1, 2]], np.log(widths)
+
+
 def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) -> None:
-    """Apply a rigid 4x4 transform to a PLY mesh or 3DGS point cloud into ``dst_path``.
+    """Apply a 4x4 transform to a PLY mesh or 3DGS point cloud into ``dst_path``.
 
     Supports ``ascii``, ``binary_little_endian``, and ``binary_big_endian`` PLY
     files (including PLYs with elements declared before ``element vertex``).
@@ -212,8 +229,15 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
     3DGS spherical harmonics ``f_rest_0..f_rest_{M-1}`` via exact real Wigner-D
     matrices (degrees 1-3).
     """
-    R = np.asarray(transform[:3, :3], dtype=np.float64)
+    linear = np.asarray(transform[:3, :3], dtype=np.float64)
     t = np.asarray(transform[:3, 3], dtype=np.float64)
+    if np.linalg.det(linear) <= 0:
+        raise ValueError("Expected an orientation-preserving PLY transform")
+    # Rotate view-dependent SH by the rotation component only.
+    u, _, vt = np.linalg.svd(linear)
+    R = u @ vt
+    normal_matrix = np.linalg.inv(linear).T
+    rescale = not np.allclose(linear, R, atol=1e-7, rtol=1e-7)
     q_xyzw = Rotation.from_matrix(R).as_quat()
     q_wxyz = np.array([q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]], dtype=np.float64)
 
@@ -264,6 +288,8 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
         shutil.copy2(ply_path, dst_path)
         return
 
+    scale_names = ("scale_0", "scale_1", "scale_2")
+    rescale = rescale and set(scale_names).issubset(prop_names)
     sh_rest_names = _f_rest_property_names(prop_names)
     header_bytes = b"".join(header_lines)
 
@@ -301,18 +327,19 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
         remainder = body[prefix_bytes_len + vertex_bytes_len :]
 
         xyz = np.stack([verts["x"], verts["y"], verts["z"]], axis=-1).astype(np.float64)
-        xyz_t = (xyz @ R.T) + t
+        xyz_t = (xyz @ linear.T) + t
         verts["x"] = xyz_t[:, 0].astype(verts["x"].dtype)
         verts["y"] = xyz_t[:, 1].astype(verts["y"].dtype)
         verts["z"] = xyz_t[:, 2].astype(verts["z"].dtype)
 
         if {"nx", "ny", "nz"}.issubset(prop_names):
             normals = np.stack([verts["nx"], verts["ny"], verts["nz"]], axis=-1).astype(np.float64)
+            normals = normals @ normal_matrix.T
             norms = np.linalg.norm(normals, axis=-1, keepdims=True)
             nonzero = norms[:, 0] > 1e-12
             if np.any(nonzero):
                 normals_t = normals.copy()
-                normals_t[nonzero] = (normals[nonzero] @ R.T) / norms[nonzero]
+                normals_t[nonzero] /= norms[nonzero]
                 verts["nx"] = normals_t[:, 0].astype(verts["nx"].dtype)
                 verts["ny"] = normals_t[:, 1].astype(verts["ny"].dtype)
                 verts["nz"] = normals_t[:, 2].astype(verts["nz"].dtype)
@@ -325,7 +352,13 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
             valid_q = q_norms[:, 0] > 1e-12
             if np.any(valid_q):
                 quats_unit = quats[valid_q] / q_norms[valid_q]
-                quats_rot = _quat_wxyz_mul(q_wxyz[None, :], quats_unit)
+                if rescale:
+                    logs = np.column_stack([verts[name][valid_q] for name in scale_names])
+                    quats_rot, logs = _transform_splat_axes(quats_unit, logs, linear, R)
+                    for i, name in enumerate(scale_names):
+                        verts[name][valid_q] = logs[:, i]
+                else:
+                    quats_rot = _quat_wxyz_mul(q_wxyz[None, :], quats_unit)
                 quats_rot /= np.maximum(np.linalg.norm(quats_rot, axis=-1, keepdims=True), 1e-12)
                 quats_out = quats.copy()
                 quats_out[valid_q] = quats_rot
@@ -359,7 +392,7 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
             tokens = text_lines[row_idx].strip().split()
             if len(tokens) < len(vertex_props):
                 continue
-            xyz = R @ np.array([float(tokens[ix]), float(tokens[iy]), float(tokens[iz])]) + t
+            xyz = linear @ np.array([float(tokens[ix]), float(tokens[iy]), float(tokens[iz])]) + t
             tokens[ix], tokens[iy], tokens[iz] = (
                 _format_obj_float(xyz[0]),
                 _format_obj_float(xyz[1]),
@@ -367,10 +400,10 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
             )
             if has_normals:
                 inx, iny, inz = idx_map["nx"], idx_map["ny"], idx_map["nz"]
-                n = np.array([float(tokens[inx]), float(tokens[iny]), float(tokens[inz])])
+                n = normal_matrix @ np.array([float(tokens[inx]), float(tokens[iny]), float(tokens[inz])])
                 n_norm = float(np.linalg.norm(n))
                 if n_norm > 1e-12:
-                    n = (R @ n) / n_norm
+                    n = n / n_norm
                     tokens[inx], tokens[iny], tokens[inz] = (
                         _format_obj_float(n[0]),
                         _format_obj_float(n[1]),
@@ -381,7 +414,14 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
                 q = np.array([float(tokens[i]) for i in ir], dtype=np.float64)
                 qn = float(np.linalg.norm(q))
                 if qn > 1e-12:
-                    qr = _quat_wxyz_mul(q_wxyz, q / qn)
+                    if rescale:
+                        logs = np.array([[float(tokens[idx_map[name]]) for name in scale_names]])
+                        rotated, logs = _transform_splat_axes(q[None, :] / qn, logs, linear, R)
+                        qr = rotated[0]
+                        for name, value in zip(scale_names, logs[0]):
+                            tokens[idx_map[name]] = _format_obj_float(value)
+                    else:
+                        qr = _quat_wxyz_mul(q_wxyz, q / qn)
                     qr /= max(float(np.linalg.norm(qr)), 1e-12)
                     for i_tok, val in zip(ir, qr):
                         tokens[i_tok] = _format_obj_float(val)
@@ -1229,6 +1269,7 @@ def write_result_bundle(
     scene_collision_mesh_path: str | None = None,
     object_gaussians_path: str | None = None,
     object_glb_path: str | None = None,
+    object_visual_to_mesh: np.ndarray | None = None,
     fps: float | None = None,
     timestamps_path: str | None = None,
     tracking_mode: list[str] | None = None,
@@ -1296,14 +1337,28 @@ def write_result_bundle(
         dest_name="mesh.obj",
         vertex_scale=object_mesh_vertex_scale,
     )
+    # The tracked OBJ has already received GenIA's orientation and Point2Pose's
+    # metric scale. Raw sidecars need both, followed by the same final OBJ scale.
+    visual_transform = np.eye(4)
+    if object_visual_to_mesh is not None:
+        visual_transform[:3, :3] = np.diag(object_mesh_vertex_scale) @ object_visual_to_mesh
+        mesh_manifest["visual_to_mesh_applied"] = visual_transform[:3, :3].tolist()
     if object_glb_path and os.path.isfile(object_glb_path):
         glb_dst = os.path.join(result_dir, "mesh.glb")
-        if os.path.abspath(object_glb_path) != os.path.abspath(glb_dst):
+        if object_visual_to_mesh is not None:
+            import trimesh
+
+            scene = trimesh.load(object_glb_path, force="scene", process=False)
+            scene.apply_transform(visual_transform)
+            scene.export(glb_dst)
+        elif os.path.abspath(object_glb_path) != os.path.abspath(glb_dst):
             shutil.copy2(object_glb_path, glb_dst)
         mesh_manifest["glb"] = "mesh.glb"
     if object_gaussians_path and os.path.isfile(object_gaussians_path):
         ply_dst = os.path.join(result_dir, "object_gaussians.ply")
-        if os.path.abspath(object_gaussians_path) != os.path.abspath(ply_dst):
+        if object_visual_to_mesh is not None:
+            _transform_ply_to_path(object_gaussians_path, ply_dst, visual_transform)
+        elif os.path.abspath(object_gaussians_path) != os.path.abspath(ply_dst):
             shutil.copy2(object_gaussians_path, ply_dst)
         mesh_manifest["gaussians_ply"] = "object_gaussians.ply"
 

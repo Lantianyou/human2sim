@@ -36,8 +36,12 @@ export interface LegacyManifest {
   };
   mesh?: {
     mesh?: string;
+    glb?: string;
+    gaussians_ply?: string;
+    gaussians_spz?: string;
     materials?: string[];
   };
+  object_gaussians?: string;
   static_scene?: {
     gaussians_ply?: string;
     mesh_ply?: string;
@@ -167,7 +171,9 @@ export async function loadLegacyBundle(
       rigidRowMajorToThreeMatrix(row16, worldUp, tmpMat);
       leftHandWristMatrices.set(tmpMat.elements, f * 16);
       leftHandValid[f] = 1;
-      buildArticulatedHandJoints(tmpMat, 'left', 0.35, leftHandJoints, f * 63);
+      buildArticulatedHandJoints(tmpMat, 'left', 0.35, leftHandJoints, f * 63,
+        npz.hand_left_finger_pose?.data.subarray(f * 45, (f + 1) * 45),
+        npz.hand_left_scale?.data[f]);
     } else {
       tmpMat.identity();
       leftHandWristMatrices.set(tmpMat.elements, f * 16);
@@ -180,7 +186,9 @@ export async function loadLegacyBundle(
       rigidRowMajorToThreeMatrix(row16, worldUp, tmpMat);
       rightHandWristMatrices.set(tmpMat.elements, f * 16);
       rightHandValid[f] = 1;
-      buildArticulatedHandJoints(tmpMat, 'right', 0.45, rightHandJoints, f * 63);
+      buildArticulatedHandJoints(tmpMat, 'right', 0.45, rightHandJoints, f * 63,
+        npz.hand_right_finger_pose?.data.subarray(f * 45, (f + 1) * 45),
+        npz.hand_right_scale?.data[f]);
     } else {
       tmpMat.identity();
       rightHandWristMatrices.set(tmpMat.elements, f * 16);
@@ -253,7 +261,22 @@ export async function loadLegacyBundle(
   }
 
   const objMeshName = manifest.mesh?.mesh || 'mesh.obj';
-  const objectMeshUrl = (await files.createBlobUrl(objMeshName, 'text/plain')) ?? undefined;
+  const glbUrl = manifest.mesh?.glb
+    ? await files.createBlobUrl(manifest.mesh.glb, 'model/gltf-binary')
+    : null;
+  const objectMeshUrl = glbUrl ?? (await files.createBlobUrl(objMeshName, 'text/plain')) ?? undefined;
+  let objectSplatUrl: string | undefined;
+  let objectSplatFileName: string | undefined;
+  for (const path of [manifest.mesh?.gaussians_spz, manifest.mesh?.gaussians_ply, manifest.object_gaussians]) {
+    if (!path) continue;
+    const url = await files.createBlobUrl(path);
+    if (url) {
+      objectSplatUrl = url;
+      objectSplatFileName = path.split('/').pop();
+      blobUrls.push(url);
+      break;
+    }
+  }
   if (objectMeshUrl) blobUrls.push(objectMeshUrl);
 
   const mtlName = manifest.mesh?.materials?.[0] || 'material.mtl';
@@ -310,7 +333,9 @@ export async function loadLegacyBundle(
     trajectories,
     staticSplats,
     objectMeshUrl,
-    objectMeshFormat: objectMeshUrl ? 'obj' : undefined,
+    objectMeshFormat: glbUrl ? 'glb' : objectMeshUrl ? 'obj' : undefined,
+    objectSplatUrl,
+    objectSplatFileName,
     objectMtlUrl,
     visualMeshUrl,
     visualMeshFormat: visualPath.endsWith('.ply') ? 'ply' : visualPath.endsWith('.glb') ? 'glb' : 'obj',

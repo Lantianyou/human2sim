@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pickle
 import shutil
 from typing import Any
+import warnings
 
 import numpy as np
 import trimesh
@@ -31,6 +33,42 @@ def _export_glb_if_needed(src_mesh: Path, dst_glb: Path) -> Path:
     return dst_glb
 
 
+def _write_hand_meshes(
+    writer: SceneDatasetWriter, arrays: dict[str, np.ndarray], assets_root: Path,
+) -> None:
+    """Optional offline MANO skinning. Keep the original tracks for other consumers."""
+    try:
+        from v2d.common.mano import load_mano_right_model, mano_faces, mano_vertices_world
+
+        model = load_mano_right_model(assets_root)
+    except (ImportError, OSError, EOFError, pickle.UnpicklingError, KeyError, ValueError) as exc:
+        warnings.warn(f"MANO mesh export skipped, using joint preview ({exc})", stacklevel=2)
+        return
+
+    required = ("finger_pose", "betas", "wrist_orient_in_camera", "wrist_trans_in_camera")
+    for side in writer.manifest.hands:
+        prefix = f"hand_{side}_"
+        if any(prefix + field not in arrays for field in required):
+            continue
+        valid = arrays[prefix + "is_valid"].astype(bool)
+        vertices = f"tracks/{prefix}vertices.npy"
+        faces = f"tracks/{prefix}faces.npy"
+        # Stream to the staging directory so long clips do not require a second
+        # full copy in memory. Invalid rows stay zero and use the track's valid mask.
+        positions = np.lib.format.open_memmap(
+            writer.root / vertices, mode="w+", dtype="<f4",
+            shape=(len(valid), len(model["v_template"]), 3),
+        )
+        for frame in np.flatnonzero(valid):
+            positions[frame] = mano_vertices_world(model, arrays, side, frame)
+        positions.flush()
+        del positions
+        np.save(writer.root / faces, mano_faces(model, side), allow_pickle=False)
+        writer.manifest.metadata.setdefault("hand_meshes", {})[side] = {
+            "vertices": vertices, "faces": faces,
+        }
+
+
 def legacy_bundle_to_h2s(
     result_dir: str | Path,
     output_dir: str | Path,
@@ -39,6 +77,7 @@ def legacy_bundle_to_h2s(
     object_id: str = "obj_01",
     fps: float | None = None,
     source_video_path: str | Path | None = None,
+    mano_assets_root: str | Path | None = None,
     prefer_parquet: bool = True,
 ) -> Path:
     """Convert a legacy ``result/`` bundle (``result.npz`` + ``manifest.json``) to ``.h2s`` v2."""
@@ -91,6 +130,7 @@ def legacy_bundle_to_h2s(
         atomic=True,
     ) as writer:
         writer.manifest.gravity_alignment = grav or None
+        writer.manifest.metadata["replay_export_version"] = 1
         writer.manifest.metadata["legacy_manifest_sources"] = legacy_manifest.get("sources", {})
 
         # Timestamps
@@ -125,8 +165,14 @@ def legacy_bundle_to_h2s(
         obj_mesh_file = src_root / mesh_info.get("mesh", "mesh.obj")
         glb_rel = mesh_info.get("glb")
         glb_file = (src_root / glb_rel) if glb_rel else (src_root / "mesh.glb")
-        obj_gs_rel = legacy_manifest.get("object_gaussians")
-        obj_gs_file = (src_root / obj_gs_rel) if obj_gs_rel else None
+        gs_candidates = (
+            mesh_info.get("gaussians_spz"),
+            mesh_info.get("gaussians_ply"),
+            legacy_manifest.get("object_gaussians"),
+        )
+        obj_gs_file = next(
+            (src_root / rel for rel in gs_candidates if rel and (src_root / rel).is_file()), None
+        )
 
         temp_glb: Path | None = None
         if not glb_file.is_file() and obj_mesh_file.is_file():
@@ -191,6 +237,9 @@ def legacy_bundle_to_h2s(
                 finger_pose=arrays.get(f"{prefix}finger_pose"),
                 scale=arrays.get(f"{prefix}scale"),
             )
+
+        if mano_assets_root is not None and writer.manifest.hands:
+            _write_hand_meshes(writer, arrays, Path(mano_assets_root))
 
         # Contacts from contacts.npz if present
         contacts_npz = src_root / "contacts.npz"
@@ -335,6 +384,13 @@ def h2s_to_legacy_bundle(
             if src_glb and src_glb.is_file():
                 shutil.copy2(src_glb, out_root / "mesh.glb")
                 mesh_manifest["glb"] = "mesh.glb"
+        if obj_asset.gaussians_spz or obj_asset.gaussians_ply:
+            dst = out_root / "object_gaussians.ply"
+            if obj_asset.gaussians_spz:
+                spz_to_ply(reader.resolve(obj_asset.gaussians_spz), dst)
+            else:
+                shutil.copy2(reader.resolve(obj_asset.gaussians_ply), dst)
+            mesh_manifest["gaussians_ply"] = dst.name
 
     static_manifest: dict[str, Any] | None = None
     st = reader.manifest.static_scene

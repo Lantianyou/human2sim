@@ -43,6 +43,8 @@ export function buildArticulatedHandJoints(
   graspCurl: number,
   out: Float32Array,
   outOffset: number,
+  fingerPose?: ArrayLike<number>,
+  handScale = 1,
 ): void {
   const sign = side === 'right' ? 1 : -1;
   const fingerSpecs = [
@@ -65,8 +67,17 @@ export function buildArticulatedHandJoints(
   out[outOffset + 1] = v.y;
   out[outOffset + 2] = v.z;
 
+  // MANO orders 3-joint chains as index, middle, pinky, ring, thumb.
+  // The joint preview uses thumb, index, middle, ring, pinky.
+  const offsets = [36, 0, 9, 27, 18];
+  const pose = fingerPose?.length === 45 ? fingerPose : undefined;
+  const scale = Number.isFinite(handScale) && handScale > 0 ? handScale : 1;
+  const accumulated = new THREE.Quaternion();
+  const rotation = new THREE.Quaternion();
+  const axis = new THREE.Vector3();
   let jIdx = 1;
-  for (const f of fingerSpecs) {
+  for (const [finger, f] of fingerSpecs.entries()) {
+    accumulated.identity();
     let px = f.base[0];
     let py = f.base[1];
     let pz = f.base[2];
@@ -76,7 +87,21 @@ export function buildArticulatedHandJoints(
     let pitch = 0;
 
     for (let seg = 0; seg < 4; seg++) {
-      if (seg > 0) {
+      if (seg > 0 && pose) {
+        // Rotate MANO's -X finger axis into the preview's +Z, then mirror
+        // the rotation vector as an axial vector for the left hand.
+        const k = offsets[finger] + (seg - 1) * 3;
+        axis.set(pose[k + 2], sign * pose[k + 1], -sign * pose[k]);
+        const angle = axis.length();
+        if (angle > 1e-8 && Number.isFinite(angle)) {
+          rotation.setFromAxisAngle(axis.multiplyScalar(1 / angle), angle);
+          accumulated.multiply(rotation);
+        }
+        v.set(dx, f.dir[1] / dLen, dz).applyQuaternion(accumulated).multiplyScalar(f.lens[seg]);
+        px += v.x;
+        py += v.y;
+        pz += v.z;
+      } else if (seg > 0) {
         const curlStep = f.thumb ? graspCurl * 0.36 : graspCurl * (0.48 + seg * 0.12);
         pitch += curlStep;
         const len = f.lens[seg];
@@ -86,7 +111,7 @@ export function buildArticulatedHandJoints(
         py += vert;
         pz += dz * horiz;
       }
-      v.set(px, py, pz).applyMatrix4(wristMatrix);
+      v.set(px, py, pz).multiplyScalar(scale).applyMatrix4(wristMatrix);
       out[outOffset + jIdx * 3 + 0] = v.x;
       out[outOffset + jIdx * 3 + 1] = v.y;
       out[outOffset + jIdx * 3 + 2] = v.z;

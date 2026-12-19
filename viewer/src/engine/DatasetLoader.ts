@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { decompress as decompressZstd } from 'fzstd';
 import { parquetReadObjects } from 'hyparquet';
 import {
   TRACKING_STATUS,
@@ -8,6 +9,7 @@ import {
   type DatasetV2Manifest,
   type EnvLightingConfig,
   type GaussianSplatData,
+  type HandMeshTrack,
   type LoadedSceneDataset,
   type QualityMetricsSummary,
   type RolloutTrajectory,
@@ -20,6 +22,7 @@ import {
   rigidRowMajorToThreeMatrix,
 } from './cameraMath';
 import { loadLegacyBundle, type VirtualFileMap } from './LegacyBundleAdapter';
+import { parseNpy } from './npyParser';
 import { parseSplatPly } from './plyParser';
 import { buildArticulatedHandJoints, buildProceduralSampleScene } from './ProceduralSampleScene';
 import { parseSpz } from './spzParser';
@@ -118,7 +121,11 @@ export function createFileListMap(fileEntries: Array<{ path: string; file: File 
 async function readParquetRows(bytes: Uint8Array): Promise<Record<string, unknown>[]> {
   const ab = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(ab).set(bytes);
-  const rows = await parquetReadObjects({ file: ab });
+  // PyArrow writes Zstandard pages by default in v2d_dataset.
+  const rows = await parquetReadObjects({
+    file: ab,
+    compressors: { ZSTD: (data, length) => decompressZstd(data, new Uint8Array(length)) },
+  });
   return rows as Record<string, unknown>[];
 }
 
@@ -162,6 +169,38 @@ function extractMatrix16(row: Record<string, unknown>, prefix: string): Float32A
     ]);
   }
   return null;
+}
+
+async function loadHandMesh(
+  files: VirtualFileMap,
+  spec: { vertices: string; faces: string },
+  numFrames: number,
+  worldUp: 'y' | 'z',
+): Promise<HandMeshTrack> {
+  const [v, f] = await Promise.all([files.getBytes(spec.vertices), files.getBytes(spec.faces)]);
+  if (!v || !f) throw new Error('Missing MANO vertices or faces');
+  const vertices = parseNpy(v);
+  const faces = parseNpy(f);
+  const vertexCount = vertices.shape[1];
+  const positions = vertices.data;
+  if (
+    vertices.fortranOrder || vertices.shape.length !== 3 || vertices.shape[0] !== numFrames ||
+    vertexCount < 3 || vertices.shape[2] !== 3 || !(positions instanceof Float32Array) ||
+    !positions.every(Number.isFinite) ||
+    faces.fortranOrder || faces.shape.length !== 2 || !faces.shape[0] || faces.shape[1] !== 3 ||
+    !(faces.data instanceof Int32Array || faces.data instanceof Uint32Array) ||
+    faces.data.some((i) => i < 0 || i >= vertexCount)
+  ) {
+    throw new Error('Invalid MANO mesh shape, positions or triangle indices');
+  }
+  if (worldUp === 'z') {
+    for (let i = 0; i < positions.length; i += 3) {
+      const y = positions[i + 1];
+      positions[i + 1] = positions[i + 2];
+      positions[i + 2] = -y;
+    }
+  }
+  return { positions, vertexCount, indices: new Uint32Array(faces.data) };
 }
 
 async function readTableRows(
@@ -399,8 +438,12 @@ export async function loadDatasetV2FromFileMap(
     projectedObject2D[f * 3 + 2] = 0.08;
   }
 
+  const handMeshes: NonNullable<TrajectoryBuffers['handMeshes']> = {};
   const tracksSpec = manifest.tracks;
-  if (tracksSpec && (tracksSpec.camera || Object.keys(tracksSpec).some((k) => k.startsWith('object_')))) {
+  if (tracksSpec && (
+    tracksSpec.camera || tracksSpec.hand_left || tracksSpec.hand_right ||
+    Object.keys(tracksSpec).some((k) => k.startsWith('object_'))
+  )) {
     // Canonical Python v2d_dataset split tracks layout (JSON or Parquet)
     const camRows = await readTableRows(files, tracksSpec.camera);
     if (camRows) {
@@ -469,14 +512,18 @@ export async function loadDatasetV2FromFileMap(
         rigidRowMajorToThreeMatrix(hRaw, worldUp, tmpMat);
         wristBuf.set(tmpMat.elements, f * 16);
         validBuf[f] = 1;
-        let grasp = 0.35;
-        if (Array.isArray(row.finger_pose) && row.finger_pose.length > 0) {
-          let sumAbs = 0;
-          for (const v of row.finger_pose) sumAbs += Math.abs(Number(v) || 0);
-          const meanAbs = sumAbs / row.finger_pose.length;
-          grasp = Math.min(1, Math.max(0, meanAbs * 4.5));
+        const pose = row.finger_pose;
+        buildArticulatedHandJoints(tmpMat, side, 0.35, jointsBuf, f * 63,
+          Array.isArray(pose) || pose instanceof Float32Array || pose instanceof Float64Array
+            ? pose : undefined, Number(row.scale ?? 1));
+      }
+      const mesh = manifest.metadata?.hand_meshes?.[side];
+      if (mesh) {
+        try {
+          handMeshes[side] = await loadHandMesh(files, mesh, numFrames, worldUp);
+        } catch (error) {
+          console.warn(`Using joint preview for ${side} hand`, error);
         }
-        buildArticulatedHandJoints(tmpMat, side, grasp, jointsBuf, f * 63);
       }
     };
 
@@ -698,6 +745,7 @@ export async function loadDatasetV2FromFileMap(
   }
 
   const trajectories: TrajectoryBuffers = {
+    handMeshes,
     numFrames,
     fps,
     cameraMatrices,

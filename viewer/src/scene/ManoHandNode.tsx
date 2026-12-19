@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { studioPlayback } from '../engine/PlaybackController';
 import { useUIStore } from '../state/uiStore';
-import type { HandShadingMode } from '../types/dataset';
+import type { HandMeshTrack, HandShadingMode } from '../types/dataset';
 
 /**
  * 20 anatomical bone connections across the 21-joint MANO / MediaPipe hand graph.
@@ -34,32 +34,7 @@ interface SingleHandProps {
   visible: boolean;
 }
 
-function SingleArticulatedHand({ side, shading, visible }: SingleHandProps) {
-  const jointsRef = useRef<THREE.InstancedMesh>(null);
-  const bonesRef = useRef<THREE.InstancedMesh>(null);
-  const palmRef = useRef<THREE.Mesh>(null);
-
-  // Pre-allocated scratch buffers (zero GC per frame)
-  const jointsBuf = useRef(new Float32Array(21 * 3));
-  const wristMat = useRef(new THREE.Matrix4());
-  const pA = useRef(new THREE.Vector3());
-  const pB = useRef(new THREE.Vector3());
-  const mid = useRef(new THREE.Vector3());
-  const dir = useRef(new THREE.Vector3());
-  const quat = useRef(new THREE.Quaternion());
-  const scale = useRef(new THREE.Vector3());
-  const mat = useRef(new THREE.Matrix4());
-  const upY = useRef(new THREE.Vector3(0, 1, 0));
-  const palmCenter = useRef(new THREE.Vector3());
-  const tmpColor = useRef(new THREE.Color());
-
-  const { sphereGeo, boneGeo, palmGeo } = useMemo(() => {
-    const s = new THREE.SphereGeometry(1, 14, 12);
-    const b = new THREE.CylinderGeometry(0.92, 1.04, 1, 12);
-    const p = new THREE.SphereGeometry(1, 16, 12);
-    return { sphereGeo: s, boneGeo: b, palmGeo: p };
-  }, []);
-
+function useHandMaterial(side: 'left' | 'right', shading: HandShadingMode) {
   const material = useMemo(() => {
     if (shading === 'skin') {
       // Natural warm physical skin shading for Replay mode
@@ -100,6 +75,80 @@ function SingleArticulatedHand({ side, shading, visible }: SingleHandProps) {
     });
   }, [shading, side]);
 
+  useEffect(() => () => material.dispose(), [material]);
+  return material;
+}
+
+function SkinnedHand({ side, shading, visible, track }: SingleHandProps & { track: HandMeshTrack }) {
+  const mesh = useRef<THREE.Mesh>(null);
+  const material = useHandMaterial(side, shading);
+  const { geometry, positions } = useMemo(() => {
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(track.vertexCount * 3);
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setIndex(new THREE.BufferAttribute(track.indices, 1));
+    return { geometry, positions };
+  }, [track]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+
+  const lastFrame = useRef<number | null>(null);
+  useEffect(() => { lastFrame.current = null; }, [track]);
+  useFrame(() => {
+    if (!mesh.current) return;
+    if (!visible) {
+      mesh.current.visible = false;
+      return;
+    }
+    const frame = studioPlayback.currentFrameFloat;
+    if (mesh.current.visible && frame === lastFrame.current) return;
+    mesh.current.visible = studioPlayback.sampleHandVertices(side, positions, frame);
+    if (!mesh.current.visible) return;
+    lastFrame.current = frame;
+    geometry.attributes.position.needsUpdate = true;
+    geometry.computeVertexNormals();
+  });
+
+  return (
+    <mesh
+      ref={mesh}
+      name={`mano-mesh-${side}`}
+      geometry={geometry}
+      material={material}
+      castShadow={shading === 'skin'}
+      receiveShadow={shading === 'skin'}
+      frustumCulled={false}
+    />
+  );
+}
+
+function SingleArticulatedHand({ side, shading, visible }: SingleHandProps) {
+  const jointsRef = useRef<THREE.InstancedMesh>(null);
+  const bonesRef = useRef<THREE.InstancedMesh>(null);
+  const palmRef = useRef<THREE.Mesh>(null);
+
+  // Pre-allocated scratch buffers (zero GC per frame)
+  const jointsBuf = useRef(new Float32Array(21 * 3));
+  const wristMat = useRef(new THREE.Matrix4());
+  const pA = useRef(new THREE.Vector3());
+  const pB = useRef(new THREE.Vector3());
+  const mid = useRef(new THREE.Vector3());
+  const dir = useRef(new THREE.Vector3());
+  const quat = useRef(new THREE.Quaternion());
+  const scale = useRef(new THREE.Vector3());
+  const mat = useRef(new THREE.Matrix4());
+  const upY = useRef(new THREE.Vector3(0, 1, 0));
+  const palmCenter = useRef(new THREE.Vector3());
+  const tmpColor = useRef(new THREE.Color());
+
+  const { sphereGeo, boneGeo, palmGeo } = useMemo(() => {
+    const s = new THREE.SphereGeometry(1, 14, 12);
+    const b = new THREE.CylinderGeometry(0.92, 1.04, 1, 12);
+    const p = new THREE.SphereGeometry(1, 16, 12);
+    return { sphereGeo: s, boneGeo: b, palmGeo: p };
+  }, []);
+
+  const material = useHandMaterial(side, shading);
+
   useEffect(() => {
     return () => {
       sphereGeo.dispose();
@@ -107,12 +156,6 @@ function SingleArticulatedHand({ side, shading, visible }: SingleHandProps) {
       palmGeo.dispose();
     };
   }, [sphereGeo, boneGeo, palmGeo]);
-
-  useEffect(() => {
-    return () => {
-      material.dispose();
-    };
-  }, [material]);
 
   useFrame(() => {
     const jMesh = jointsRef.current;
@@ -228,11 +271,19 @@ function SingleArticulatedHand({ side, shading, visible }: SingleHandProps) {
 export function ManoHandNode() {
   const visible = useUIStore((s) => s.layers.hands);
   const handShading = useUIStore((s) => s.handShading);
+  const meshes = useUIStore((s) => s.dataset?.trajectories.handMeshes);
 
   return (
     <group name="dual-hands-root">
-      <SingleArticulatedHand side="left" shading={handShading} visible={visible} />
-      <SingleArticulatedHand side="right" shading={handShading} visible={visible} />
+      {(['left', 'right'] as const).map((side) => {
+        const track = meshes?.[side];
+        // Heatmap colors are defined on diagnostic joint instances.
+        return track && handShading !== 'heatmap' ? (
+          <SkinnedHand key={side} side={side} shading={handShading} visible={visible} track={track} />
+        ) : (
+          <SingleArticulatedHand key={side} side={side} shading={handShading} visible={visible} />
+        );
+      })}
     </group>
   );
 }
