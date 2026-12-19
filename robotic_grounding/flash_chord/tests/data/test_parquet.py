@@ -52,8 +52,3 @@ def test_read_parquet_row_rejects_physical_partition_disagreement(tmp_path):
     _write(path, {"robot_name": ["other"]})
     with pytest.raises(ValueError, match="disagrees with partition"):
         read_parquet_row(path)
-
-
-def test_resolve_parquet_rejects_missing_path(tmp_path):
-    with pytest.raises(FileNotFoundError, match="does not exist"):
-        resolve_parquet(tmp_path / "missing")

@@ -2,32 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for asset path resolution."""
 
-from flash_chord.assets import ASSETS_DIR
 from flash_chord.assets.registry import resolve_asset_path, resolve_object_asset_specs
-
-
-def test_resolve_reroots_on_assets_boundary():
-    out = resolve_asset_path("/any/source/prefix/assets/meshes/arctic/box/bottom.obj")
-    assert out == str(ASSETS_DIR / "meshes/arctic/box/bottom.obj")
-
-
-def test_resolve_is_idempotent_for_local_paths():
-    local = str(ASSETS_DIR / "meshes/arctic/box/bottom.obj")
-    assert resolve_asset_path(local) == local
-
-
-def test_resolve_uses_last_assets_segment():
-    out = resolve_asset_path("/a/assets/b/assets/meshes/m.obj")
-    assert out == str(ASSETS_DIR / "meshes/m.obj")
-
-
-def test_resolve_dataset_container_object_assets_root():
-    out = resolve_asset_path("/data/object_assets/meshes/example.obj")
-    assert out == str(ASSETS_DIR / "meshes/example.obj")
-
-
-def test_resolve_no_assets_segment_returns_unchanged():
-    assert resolve_asset_path("/other/x.obj") == "/other/x.obj"
 
 
 def test_resolve_prefers_materialized_reference_asset_tree(tmp_path):

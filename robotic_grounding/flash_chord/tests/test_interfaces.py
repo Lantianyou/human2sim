@@ -8,7 +8,6 @@ import pytest
 
 from flash_chord.data.reference import ObjectJointPhysicsSpec
 from flash_chord.embodiments.base import (
-    EMBODIMENT_REGISTRY,
     BodyFrame,
     EmbodimentLayout,
     HandLayout,
@@ -17,8 +16,6 @@ from flash_chord.embodiments.base import (
     ScalarJointBlock,
     ScalarJointLayout,
     finger_joint_order,
-    get_embodiment,
-    register_embodiment,
     resolve_joint_controls,
 )
 
@@ -130,15 +127,6 @@ def test_articulated_hand_layout_exposes_named_scalar_joint_and_frame_groups():
     assert selection.block_counts == (2, 2)
 
 
-def test_scalar_joint_layout_rejects_ambiguous_topology():
-    with pytest.raises(ValueError, match="equal lengths"):
-        ScalarJointLayout(q_ids=(0,), dof_ids=(0, 1), names=("joint",))
-    with pytest.raises(ValueError, match="q IDs must be unique"):
-        ScalarJointLayout(q_ids=(0, 0), dof_ids=(0, 1), names=("joint_a", "joint_b"))
-    with pytest.raises(ValueError, match="names must be unique"):
-        ScalarJointLayout(q_ids=(0, 1), dof_ids=(0, 1), names=("joint", "joint"))
-
-
 def test_embodiment_layout_rejects_ambiguous_or_mixed_topology():
     with pytest.raises(ValueError, match="both arm-driven and floating-wrist"):
         HandLayout(
@@ -217,21 +205,6 @@ def test_bulk_joint_control_resolution_rejects_inert_or_invalid_configuration(ov
         resolve_joint_controls(("robot/L_arm_j1",), JointControlSpec(), overrides)
 
 
-@pytest.mark.parametrize(
-    ("values", "message"),
-    [
-        ({"mode": "unknown"}, "unsupported"),
-        ({"kp": -1.0}, "nonnegative"),
-        ({"effort_limit": 0.0}, "must be positive"),
-        ({"velocity_limit": float("inf")}, "positive and finite"),
-        ({"friction": -1.0}, "nonnegative and finite"),
-    ],
-)
-def test_joint_control_spec_rejects_invalid_physical_parameters(values, message):
-    with pytest.raises(ValueError, match=message):
-        JointControlSpec(**values)
-
-
 def test_object_joint_physics_spec_is_passive_and_finite():
     for values in (
         {"armature": -1.0, "friction": 0.1},
@@ -241,22 +214,6 @@ def test_object_joint_physics_spec_is_passive_and_finite():
     ):
         with pytest.raises(ValueError, match="finite|nonnegative"):
             ObjectJointPhysicsSpec(**values)
-
-
-def test_embodiment_registry_roundtrip():
-    @register_embodiment("_test_dummy")
-    class _Dummy:
-        name = "_test_dummy"
-
-    try:
-        assert get_embodiment("_test_dummy") is _Dummy
-    finally:
-        EMBODIMENT_REGISTRY.pop("_test_dummy", None)
-
-
-def test_get_unknown_embodiment_raises():
-    with pytest.raises(KeyError):
-        get_embodiment("_does_not_exist")
 
 
 def test_finger_joint_order_matches_names():

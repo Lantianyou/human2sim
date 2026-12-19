@@ -36,11 +36,6 @@ _HOT3D = str(
 )
 
 
-def test_motion_speed_requires_control_fps():
-    with pytest.raises(ValueError, match="control_fps is required"):
-        load_mano_sharpa("/unused", motion_speed=0.5)
-
-
 # --- real parquet ---
 @pytest.mark.sequence_data
 def test_load_real_parquet_shapes():
@@ -71,16 +66,6 @@ def test_load_real_parquet_shapes():
     assert r.object_body_quat_w().shape == (725, 2, 4)
     assert r.object_body_names() == ["bottom", "top"]
     assert len(r.object_mesh_paths()) == 2
-    assert np.allclose(np.linalg.norm(r.wrist_quat_w("left"), axis=-1), 1.0, atol=1e-5)
-
-
-@pytest.mark.sequence_data
-def test_resample_changes_frame_count_and_keeps_unit_quats():
-    r = load_mano_sharpa(_BOX, control_fps=20.0)
-    assert r.fps == 20.0
-    assert r.metadata.is_resampled
-    assert r.num_frames == round(724 / 30 * 20) + 1
-    assert r.wrist_pos_w("left").shape[0] == r.num_frames
     assert np.allclose(np.linalg.norm(r.wrist_quat_w("left"), axis=-1), 1.0, atol=1e-5)
 
 

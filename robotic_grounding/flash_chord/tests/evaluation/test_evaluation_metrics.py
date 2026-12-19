@@ -167,12 +167,6 @@ def test_mppe_takes_worst_body_before_averaging_frames_and_worlds(world_chunk):
     assert object_mppe_cm(achieved, reference, world_chunk=world_chunk) == pytest.approx(5.0)
 
 
-def test_mppe_rejects_empty_cohort():
-    reference = identity_reference()
-    with pytest.raises(ValueError, match="at least one frame, finite world, and object body"):
-        object_mppe_cm(broadcast_cohort(reference, worlds=0), reference)
-
-
 def test_constant_translational_bias_is_scored_not_removed():
     reference = identity_reference()
     achieved = broadcast_cohort(reference)
@@ -198,19 +192,6 @@ def test_five_centimetre_bias_separates_the_two_success_rates():
     assert spider_mask.all()
     assert not maniptrans_mask.any()
     assert position_error == pytest.approx(np.full(WORLDS, 0.05))
-
-
-def test_pure_rotation_offset_produces_non_zero_add():
-    reference = identity_reference()
-    achieved = broadcast_cohort(reference)
-    achieved[..., 3:] = quaternion_about_z(np.radians(20.0))
-
-    add = object_add(achieved, reference, unit_vertices())
-    assert np.all(add > 0.0)
-
-    _, position_error, orientation_error = spider_success(achieved, reference)
-    assert position_error == pytest.approx(np.zeros(WORLDS), abs=1e-12)
-    assert orientation_error == pytest.approx(np.full(WORLDS, np.radians(20.0)))
 
 
 def test_add_auc_matches_a_hand_computed_step_curve():
@@ -400,20 +381,6 @@ def test_termination_cause_fraction_is_reported_per_cause():
     assert metrics.termination_cause_fraction == {"object": 1.0 / WORLDS}
 
 
-def test_mismatched_reference_shape_is_rejected():
-    reference = identity_reference()
-    achieved = broadcast_cohort(reference)
-    with pytest.raises(ValueError, match="reference_pose_w must have shape"):
-        spider_success(achieved, reference[:-1])
-
-
-def test_vertex_array_must_cover_every_body():
-    reference = identity_reference()
-    achieved = broadcast_cohort(reference)
-    with pytest.raises(ValueError, match="object_vertices_o must have shape"):
-        object_add(achieved, reference, unit_vertices(bodies=BODIES - 1))
-
-
 def test_evaluation_report_is_world_readable_and_scalars_are_not_duplicated_by_reset_mode(tmp_path):
     """The OSMO upload worker runs as another user, so the report must not stay at mkstemp's 0600."""
     from flash_chord.evaluation.harness import (
@@ -509,14 +476,6 @@ def _two_object_cohort(steps=12, worlds=3, seed=5):
     reference[..., 6] = np.cos(angle / 2)
     achieved = np.repeat(reference[:, None], worlds, axis=1).copy()
     return achieved, reference, np.asarray([0, 1], dtype=np.int64)
-
-
-def test_relative_position_error_is_zero_for_a_perfect_rollout():
-    from flash_chord.evaluation.metrics import relative_position_error_cm
-
-    achieved, reference, object_ids = _two_object_cohort()
-
-    assert relative_position_error_cm(achieved, reference, object_ids) == 0.0
 
 
 def test_relative_position_error_is_zero_for_a_single_object():

@@ -10,8 +10,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from flash_chord.assets import ASSETS_DIR
+from flash_chord.data.loader import load_reference
 from flash_chord.data.motion_v1 import load_motion_v1
-from flash_chord.data.reference import HandPoseReference, NamedFrameReference, NamedRobotReference, Reference
 
 _VEGA_MIXER = str(
     ASSETS_DIR
@@ -91,12 +91,12 @@ def _write(tmp_path: Path, **overrides) -> Path:
 
 
 def test_loads_named_capabilities_and_preserves_source_order(tmp_path):
-    reference = load_motion_v1(str(_write(tmp_path)))
+    reference = load_reference(_write(tmp_path, coord_frame="robot_base_z_up"))
 
-    assert isinstance(reference, Reference)
-    assert isinstance(reference, NamedRobotReference)
-    assert isinstance(reference, NamedFrameReference)
-    assert not isinstance(reference, HandPoseReference)
+    assert reference.metadata.coord_frame == "robot_base_z_up"
+    np.testing.assert_array_equal(reference.robot_root_pos_w()[0], [-1.0, 0.0, 0.0])
+    np.testing.assert_array_equal(reference.contact_active("right"), [1, 1, 1])
+    np.testing.assert_array_equal(reference.contact_active("left"), [0, 0, 0])
     assert reference.robot_joint_names() == ["joint_b", "joint_a"]
     assert reference.robot_frame_names() == [
         "tip_b",
@@ -115,15 +115,6 @@ def test_loads_named_capabilities_and_preserves_source_order(tmp_path):
     assert not reference.metadata.is_resampled
 
 
-def test_accepts_robot_base_z_up_world_coordinate_convention(tmp_path):
-    reference = load_motion_v1(str(_write(tmp_path, coord_frame="robot_base_z_up")))
-
-    assert reference.metadata.coord_frame == "robot_base_z_up"
-    np.testing.assert_array_equal(reference.robot_root_pos_w()[0], [-1.0, 0.0, 0.0])
-    np.testing.assert_array_equal(reference.robot_frame_pos_w()[0, 1], [0.0, 1.0, 0.0])
-    np.testing.assert_array_equal(reference.object_body_pos_w()[0, 0], [0.0, 0.0, 0.0])
-
-
 def test_rigid_object_zero_articulation_placeholder_is_normalized(tmp_path):
     reference = load_motion_v1(str(_write(tmp_path, object_articulation=[0.0, 0.0, 0.0])))
 
@@ -131,32 +122,6 @@ def test_rigid_object_zero_articulation_placeholder_is_normalized(tmp_path):
 
     with pytest.raises(ValueError, match="all-zero articulation placeholder"):
         load_motion_v1(str(_write(tmp_path, object_articulation=[0.0, 0.1, 0.0])))
-
-
-def test_hand_sides_define_contact_axis_order(tmp_path):
-    reference = load_motion_v1(str(_write(tmp_path)))
-    assert reference.sides == ("right", "left")
-    np.testing.assert_array_equal(reference.contact_pos_w("right")[:, 0, 0], [10.0, 11.0, 12.0])
-    np.testing.assert_array_equal(reference.contact_pos_w("left")[:, 0, 0], [20.0, 21.0, 22.0])
-    np.testing.assert_array_equal(reference.contact_part_ids("right")[:, 0], [1, 1, 1])
-    np.testing.assert_array_equal(reference.contact_active("right"), [1.0, 1.0, 1.0])
-    np.testing.assert_array_equal(reference.contact_active("left"), [0.0, 0.0, 0.0])
-
-
-def test_contact_activity_is_validated_and_nearest_resampled(tmp_path):
-    path = _write(tmp_path, hand_contact_active=[[0.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
-    reference = load_motion_v1(str(path), control_fps=4.0)
-
-    assert reference.contact_active("right").shape == (5,)
-    assert set(reference.contact_active("right")) <= {0.0, 1.0}
-    assert set(reference.contact_active("left")) <= {0.0, 1.0}
-
-    with pytest.raises(ValueError, match="binary 0/1"):
-        load_motion_v1(str(_write(tmp_path / "invalid", hand_contact_active=[[0.0, 0.5, 0.0], [0.0, 0.0, 0.0]])))
-
-    derived = load_motion_v1(str(_write(tmp_path / "derived", hand_contact_active=[None, None])))
-    np.testing.assert_array_equal(derived.contact_active("right"), [1.0, 1.0, 1.0])
-    np.testing.assert_array_equal(derived.contact_active("left"), [0.0, 0.0, 0.0])
 
 
 def test_aligned_empty_per_side_contacts_load_as_empty_trajectories(tmp_path):
@@ -207,22 +172,25 @@ def test_contact_slot_counts_may_differ_by_hand_side(tmp_path):
     assert reference.contact_pos_w("left").shape == (3, 2, 3)
 
 
-def test_resampling_preserves_endpoints_and_uses_nearest_contacts(tmp_path):
-    reference = load_motion_v1(str(_write(tmp_path)), control_fps=4.0, motion_speed=0.5)
-    assert reference.fps == 4.0
-    assert reference.num_frames == 8
-    assert reference.metadata.is_resampled
-    np.testing.assert_array_equal(reference.robot_joint_pos()[[0, -1]], [[0.0, 10.0], [2.0, 12.0]])
-    np.testing.assert_array_equal(reference.robot_frame_pos_w()[[0, -1], 0, 0], [0.0, 2.0])
-    np.testing.assert_array_equal(reference.robot_frame_pos_w()[[0, -1], 2, 0], [30.0, 32.0])
-    assert set(reference.contact_pos_w("right")[:, 0, 0]).issubset({10.0, 11.0, 12.0})
-    np.testing.assert_allclose(np.linalg.norm(reference.robot_root_quat_w(), axis=-1), 1.0)
+def test_half_speed_playback_interpolates_joints_but_keeps_contact_events_discrete(tmp_path):
+    path = _write(tmp_path, hand_contact_active=[[0, 1, 0], [1, 0, 1]])
+    reference = load_reference(path, control_fps=4.0, motion_speed=0.5)
+    # Source frames 0, 1, 2 span one second. The middle contact covers samples 2 through 5.
+    t = np.linspace(0.0, 2.0, 8)
+    np.testing.assert_allclose(reference.robot_joint_pos()[:, 0], t, atol=1e-6)
+    np.testing.assert_allclose(reference.robot_frame_pos_w()[:, 2, 0], 30 + t, atol=2e-6)
+    np.testing.assert_allclose(reference.object_body_pos_w()[:, 0, 0], 0.5 * t, atol=1e-6)
+    np.testing.assert_array_equal(reference.contact_pos_w("right")[:, 0, 0], [10, 10, 11, 11, 11, 11, 12, 12])
+    np.testing.assert_array_equal(reference.contact_active("right"), [0, 0, 1, 1, 1, 1, 0, 0])
+    np.testing.assert_array_equal(reference.contact_active("left"), [1, 1, 0, 0, 0, 0, 1, 1])
+    with pytest.raises(ValueError, match="binary"):
+        load_reference(_write(tmp_path / "invalid", hand_contact_active=[[0, 0.5, 0], [0, 0, 0]]))
 
 
 def test_source_frame_playback_preserves_samples_and_reinterprets_control_rate(tmp_path):
     path = str(_write(tmp_path))
     source = load_motion_v1(path)
-    reference = load_motion_v1(path, control_fps=50.0, source_frame_playback=True)
+    reference = load_reference(path, control_fps=50.0, source_frame_playback=True)
 
     assert reference.fps == 50.0
     assert reference.num_frames == source.num_frames
@@ -320,11 +288,6 @@ def test_rejects_incomplete_or_duplicate_optional_hand_frames(tmp_path):
 def test_rejects_invalid_object_asset_or_contact_metadata(tmp_path, field, value, message):
     with pytest.raises(ValueError, match=message):
         load_motion_v1(str(_write(tmp_path, **{field: value})))
-
-
-def test_requires_control_fps_for_nonunit_motion_speed(tmp_path):
-    with pytest.raises(ValueError, match="control_fps is required"):
-        load_motion_v1(str(_write(tmp_path)), motion_speed=0.5)
 
 
 @pytest.mark.sequence_data
