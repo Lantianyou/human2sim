@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 import numpy as np
-import pytest
-
 from v2d.common.datatypes import Transform3d
 from v2d.mesh.lib.mesh import Mesh
 from v2d.mesh.lib.mesh_transform import mesh_transform
@@ -13,10 +11,14 @@ def test_identity_transform_leaves_vertices_unchanged(box_mesh, identity_transfo
     np.testing.assert_allclose(result.vertices, box_mesh.vertices, atol=1e-9)
 
 
-def test_translation_shifts_vertices(box_mesh, translation_transform):
-    result = mesh_transform(box_mesh, translation_transform)
-    expected = box_mesh.vertices + np.array([1.0, 2.0, 3.0])
-    np.testing.assert_allclose(result.vertices, expected, atol=1e-9)
+def test_translation_only_moves_vertices_in_the_result(colored_box_mesh, translation_transform):
+    vertices = colored_box_mesh.vertices.copy()
+    result = mesh_transform(colored_box_mesh, translation_transform)
+
+    np.testing.assert_allclose(result.vertices, vertices + [1.0, 2.0, 3.0], atol=1e-9)
+    np.testing.assert_array_equal(colored_box_mesh.vertices, vertices)
+    np.testing.assert_array_equal(result.faces, colored_box_mesh.faces)
+    np.testing.assert_array_equal(result.vertex_colors, colored_box_mesh.vertex_colors)
 
 
 def test_scale_multiplies_vertices(box_mesh, scale_transform):
@@ -36,22 +38,6 @@ def test_90_degree_rotation_around_z():
     )
     result = mesh_transform(mesh, t)
     np.testing.assert_allclose(result.vertices[0], [0.0, 1.0, 0.0], atol=1e-9)
-
-
-def test_faces_are_preserved(box_mesh, translation_transform):
-    result = mesh_transform(box_mesh, translation_transform)
-    np.testing.assert_array_equal(result.faces, box_mesh.faces)
-
-
-def test_vertex_colors_are_preserved(colored_box_mesh, translation_transform):
-    result = mesh_transform(colored_box_mesh, translation_transform)
-    np.testing.assert_array_equal(result.vertex_colors, colored_box_mesh.vertex_colors)
-
-
-def test_transform_does_not_mutate_input(box_mesh, translation_transform):
-    original_vertices = box_mesh.vertices.copy()
-    mesh_transform(box_mesh, translation_transform)
-    np.testing.assert_array_equal(box_mesh.vertices, original_vertices)
 
 
 def test_anisotropic_scale():

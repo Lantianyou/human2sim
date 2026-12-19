@@ -5,40 +5,18 @@ import pytest
 
 pyrender = pytest.importorskip('pyrender', reason='pyrender not installed', exc_type=ImportError)
 
-from v2d.common.datatypes import CameraIntrinsics, Mask
+from v2d.common.datatypes import Mask
 from v2d.mesh.lib.mesh import Mesh
 from v2d.mesh.lib.mesh_render_mask import mesh_render_mask
 
 
-def test_returns_mask(box_mesh, camera):
+def test_binary_silhouette_separates_box_from_background(box_mesh, camera):
     result = mesh_render_mask(box_mesh, camera)
     assert isinstance(result, Mask)
-
-
-def test_output_shape_matches_intrinsics(box_mesh, camera):
-    result = mesh_render_mask(box_mesh, camera)
     assert result.mask.shape == (camera.height, camera.width)
-
-
-def test_mask_values_are_binary(box_mesh, camera):
-    result = mesh_render_mask(box_mesh, camera)
-    unique = np.unique(result.mask)
-    assert set(unique).issubset({0.0, 1.0})
-
-
-def test_center_pixel_is_foreground(box_mesh, camera):
-    result = mesh_render_mask(box_mesh, camera)
-    assert result.mask[camera.height // 2, camera.width // 2] == 1.0
-
-
-def test_corner_pixel_is_background(box_mesh, camera):
-    result = mesh_render_mask(box_mesh, camera)
-    assert result.mask[0, 0] == 0.0
-
-
-def test_mask_has_foreground_pixels(box_mesh, camera):
-    result = mesh_render_mask(box_mesh, camera)
-    assert np.sum(result.mask) > 0
+    assert set(np.unique(result.mask)) == {0, 1}
+    assert result.mask[camera.height // 2, camera.width // 2] == 1
+    assert result.mask[0, 0] == 0
 
 
 def test_larger_mesh_produces_larger_mask(camera):
