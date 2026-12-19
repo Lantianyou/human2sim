@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
-
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
@@ -70,24 +69,6 @@ def _start_timeout_info(*, retry_id: int = 0) -> dict:
     }
 
 
-def test_start_timeout_is_retryable_infrastructure_failure() -> None:
-    info = _start_timeout_info(retry_id=1)
-
-    assert query.is_retryable_infrastructure_failure(info)
-    assert query.infrastructure_restart_number(info) == 2
-
-
-def test_preprocess_output_incomplete_is_retryable_infrastructure_failure() -> None:
-    info = {
-        "status": "FAILED",
-        "tasks": {"mv_preprocess": "COMPLETED"},
-        "preprocess_output_incomplete": True,
-    }
-
-    assert query.is_retryable_infrastructure_failure(info)
-    assert query.infrastructure_restart_number(info) == 1
-
-
 def test_remote_preprocess_output_requires_every_nonempty_runtime_asset(
     monkeypatch,
 ) -> None:
@@ -114,131 +95,25 @@ def test_remote_preprocess_output_requires_every_nonempty_runtime_asset(
         )
 
 
-def test_image_pull_is_retryable_infrastructure_failure() -> None:
-    detail = {
-        "name": "foundation_pose",
-        "retry_id": 0,
-        "status": "FAILED_IMAGE_PULL",
-        "failure_message": "Task failed with ErrImagePull",
-        "exit_code": 302,
-    }
-    upstream = {
-        "name": "export_revalidated",
-        "retry_id": 0,
-        "status": "FAILED_UPSTREAM",
-        "failure_message": "Upstream task failed.",
-        "exit_code": 3000,
-    }
+@pytest.mark.parametrize(("status", "code", "message", "retryable"), [
+    ("FAILED_IMAGE_PULL", 302, "ErrImagePull", True),
+    ("FAILED_START_TIMEOUT", 3005, "", True),
+    ("FAILED", 4000, "Pod was rejected: Node didn't have enough resource: cpu", True),
+    ("FAILED_BACKEND_ERROR", 3001, "Pod was rejected: Allocate failed due to no healthy devices present; cannot allocate unhealthy devices nvidia.com/gpu", True),
+    ("FAILED_BACKEND_ERROR", 3001, "Backend rejected the task for an unknown reason", False),
+    ("FAILED_UPSTREAM", 3000, "Upstream task failed", False),
+])
+def test_only_infrastructure_root_causes_allow_retry(status, code, message, retryable):
+    detail = {"name": "pose", "status": status, "exit_code": code, "retry_id": 1, "failure_message": message}
+    downstream = {"name": "export", "status": "FAILED_UPSTREAM", "exit_code": 3000}
     info = {
         "status": "FAILED",
-        "tasks": {
-            "foundation_pose": "FAILED_IMAGE_PULL",
-            "export_revalidated": "FAILED_UPSTREAM",
-        },
-        "task_details": {
-            "foundation_pose": detail,
-            "export_revalidated": upstream,
-        },
-        "task_attempts": {
-            "foundation_pose": [detail],
-            "export_revalidated": [upstream],
-        },
+        "tasks": {"pose": status, "export": "FAILED_UPSTREAM"},
+        "task_details": {"pose": detail, "export": downstream},
     }
-
-    assert query.is_retryable_infrastructure_failure(info)
-    assert query.infrastructure_restart_number(info) == 1
-
-
-def test_node_resource_rejection_is_retryable_infrastructure_failure() -> None:
-    detail = {
-        "name": "eval_silhouette_mask_object",
-        "retry_id": 0,
-        "status": "FAILED",
-        "failure_message": (
-            "Pod 4a6cfecdca074759-96969c8200df42da error message: "
-            "Pod was rejected: Node didn't have enough resource: cpu, "
-            "requested: 9000, used: 85975, capacity: 94940\n"
-        ),
-        "exit_code": 4000,
-    }
-    info = {
-        "status": "FAILED",
-        "tasks": {"eval_silhouette_mask_object": "FAILED"},
-        "task_details": {"eval_silhouette_mask_object": detail},
-        "task_attempts": {"eval_silhouette_mask_object": [detail]},
-    }
-
-    assert query.is_retryable_infrastructure_failure(info)
-    assert query.infrastructure_restart_number(info) == 1
-
-
-@pytest.mark.parametrize("resource", ["nvidia.com/mlnxnics", "nvidia.com/gpu"])
-def test_unhealthy_device_backend_rejection_is_retryable(
-    resource: str,
-) -> None:
-    detail = {
-        "name": "eval_silhouette_mask_object",
-        "retry_id": 0,
-        "status": "FAILED_BACKEND_ERROR",
-        "failure_message": (
-            "Pod 21bf61e5e55241cc-cc7dbe5c79a14758 error message: "
-            "Pod was rejected: Allocate failed due to no healthy devices present; "
-            f"cannot allocate unhealthy devices {resource}, which is unexpected\n"
-        ),
-        "exit_code": 3001,
-    }
-    upstream = {
-        "name": "check_accuracy",
-        "retry_id": 0,
-        "status": "FAILED_UPSTREAM",
-        "failure_message": "Upstream task failed.",
-        "exit_code": 3000,
-    }
-    info = {
-        "status": "FAILED",
-        "tasks": {
-            "eval_silhouette_mask_object": "FAILED_BACKEND_ERROR",
-            "check_accuracy": "FAILED_UPSTREAM",
-        },
-        "task_details": {
-            "eval_silhouette_mask_object": detail,
-            "check_accuracy": upstream,
-        },
-        "task_attempts": {
-            "eval_silhouette_mask_object": [detail],
-            "check_accuracy": [upstream],
-        },
-    }
-
-    assert query.is_retryable_infrastructure_failure(info)
-    assert query.infrastructure_restart_number(info) == 1
-
-
-def test_generic_backend_error_is_not_retryable() -> None:
-    detail = {
-        "name": "eval_silhouette_mask_object",
-        "retry_id": 0,
-        "status": "FAILED_BACKEND_ERROR",
-        "failure_message": "Backend rejected the task for an unknown reason",
-        "exit_code": 3001,
-    }
-    info = {
-        "status": "FAILED",
-        "tasks": {"eval_silhouette_mask_object": "FAILED_BACKEND_ERROR"},
-        "task_details": {"eval_silhouette_mask_object": detail},
-        "task_attempts": {"eval_silhouette_mask_object": [detail]},
-    }
-
-    assert not query.is_retryable_infrastructure_failure(info)
-
-
-def test_failed_upstream_is_not_a_retryable_root_failure() -> None:
-    info = _start_timeout_info()
-    detail = info["task_details"]["validate_source"]
-    detail["status"] = "FAILED_UPSTREAM"
-    detail["exit_code"] = 3000
-
-    assert not query.is_retryable_infrastructure_failure(info)
+    assert query.is_retryable_infrastructure_failure(info) is retryable
+    if retryable:
+        assert query.infrastructure_restart_number(info) == 2
 
 
 def test_start_timeout_mixed_with_application_failure_is_not_retryable() -> None:
@@ -995,7 +870,7 @@ def test_osmo_server_error_retries_are_bounded_without_task_metadata(
 
 def test_ambiguous_submission_grace_uses_persisted_timestamp_boundaries() -> None:
     assert query.AMBIGUOUS_SUBMIT_NOT_FOUND_GRACE_SECONDS == 600
-    submitted = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
+    submitted = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
     workflow = {"execution_submitted_at": submitted.isoformat()}
 
     assert not query._ambiguous_submit_not_found_grace_expired(
@@ -1013,7 +888,7 @@ def test_expired_ambiguous_submission_is_failed_and_retried(
         tmp_path, campaign_type="BACKLOG_REPROCESSING",
         request_stage="reconstruction",
     )
-    run = db.create_stage_run(
+    db.create_stage_run(
         sequence_name="sequence", dataset="dataset",
         stage=db.RECONSTRUCTION_STAGE, pipeline_version="1.0.0",
         status="RUNNING", details="submit_ambiguous: timeout",

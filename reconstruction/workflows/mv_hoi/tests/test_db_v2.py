@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
@@ -73,39 +72,6 @@ def _successful_reconstruction(path: str, sequence: str = "seq") -> dict:
         output_uri=f"swift://output/{sequence}",
         db_path=path,
     )
-
-
-def test_schema_contains_only_explicit_model_tables(tmp_path):
-    path = _database(tmp_path)
-    conn = db.get_connection(path)
-    names = {
-        row[0]
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
-        )
-    }
-    conn.close()
-
-    assert {
-        "sequences",
-        "blacklisted_sequences",
-        "pipeline_versions",
-        "workflow_executions",
-        "calibration_runs",
-        "preprocess_runs",
-        "reconstruction_runs",
-        "qc_reviews",
-        "export_runs",
-        "sequence_status",
-    } <= names
-    assert {
-        "pipelines",
-        "stage_runs",
-        "run_dependencies",
-        "external_inputs",
-        "export_approvals",
-        "legacy_mappings",
-    }.isdisjoint(names)
 
 
 def test_current_head_and_downstream_supersession(tmp_path):

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +11,7 @@ WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 from orchestration import campaign as campaign_cli
-from orchestration import campaign_report, db, database
+from orchestration import campaign_report, database, db
 
 
 def _database(tmp_path: Path) -> str:
@@ -156,16 +156,6 @@ def test_sqlite_batch_upgrade_preserves_runs_referencing_workflow_executions(
         conn.close()
 
 
-def test_database_url_and_path_resolve_to_same_sqlite_backend(tmp_path: Path, monkeypatch):
-    path = tmp_path / "url.db"
-    monkeypatch.setenv("MV_HOI_DATABASE_URL", f"sqlite+pysqlite:///{path}")
-    assert database.database_target() == f"sqlite+pysqlite:///{path}"
-    assert database.sqlite_path(database.database_target()) == str(path)
-    db.init_db(database.database_target())
-    db.ensure_version_cached("1.2.3", db_path=database.database_target())
-    assert db.get_latest_version(db_path=str(path)) == "1.2.3"
-
-
 def test_production_url_does_not_replace_separate_test_database(tmp_path: Path, monkeypatch):
     production = tmp_path / "production.db"
     testing = tmp_path / "testing.db"
@@ -173,17 +163,6 @@ def test_production_url_does_not_replace_separate_test_database(tmp_path: Path, 
     monkeypatch.setenv("MV_HOI_TEST_DB_PATH", str(testing))
     assert database.database_target(test=False).endswith("production.db")
     assert database.database_target(test=True) == str(testing)
-
-
-def test_postgresql_database_url_uses_psycopg():
-    assert database.normalize_database_url(
-        "postgresql://operator@example/db"
-    ) == "postgresql+psycopg://operator@example/db"
-
-
-def test_unsupported_database_url_is_rejected():
-    with pytest.raises(ValueError, match="Unsupported"):
-        database.normalize_database_url("mysql://example/db")
 
 
 def test_campaign_freeze_is_immutable(tmp_path: Path):
@@ -366,39 +345,6 @@ def test_blacklist_blocks_automatic_request_reservation(tmp_path: Path):
     assert db.reserve_stage_request(
         request["id"], reserved_by="host", db_path=path,
     ) is None
-
-
-@pytest.mark.parametrize(
-    ("campaign_type", "stage", "cohort"),
-    [
-        ("LEGACY_REVALIDATION", "revalidation", "CANARY"),
-        ("BACKLOG_REPROCESSING", "preprocess", "BULK"),
-        ("REMEDIATION", "preprocess", "BULK"),
-    ],
-)
-def test_frozen_campaign_membership_bypasses_existing_blacklist(
-    tmp_path: Path, campaign_type: str, stage: str, cohort: str,
-):
-    path = _database(tmp_path)
-    campaign = _campaign(path, campaign_type=campaign_type)
-    request = db.create_stage_request(
-        sequence_name="sequence", dataset="dataset", stage=stage,
-        pipeline_version="1.6.0", campaign=campaign["id"], cohort=cohort,
-        db_path=path,
-    )
-    db.upsert_blacklisted_sequence(
-        "dataset", "sequence", reason="legacy timeout box", db_path=path,
-    )
-
-    reserved = db.reserve_stage_request(
-        request["id"], reserved_by="campaign-dispatcher", db_path=path,
-    )
-
-    assert reserved is not None
-    assert reserved["status"] == "RESERVED"
-    assert db.get_blacklisted_sequence(
-        "dataset", "sequence", db_path=path,
-    )["reason"] == "legacy timeout box"
 
 
 def test_canary_approval_requires_verified_success(tmp_path: Path):

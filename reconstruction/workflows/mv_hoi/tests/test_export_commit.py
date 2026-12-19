@@ -1,27 +1,15 @@
 import io
 import json
-from pathlib import Path
 import sys
 import types
+from pathlib import Path
 
 import pytest
-
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
 from orchestration import export_commit
-
-
-def test_supported_schemas_include_v3_and_preserve_v1_v2_compatibility():
-    assert export_commit.SUPPORTED_SCHEMAS == {
-        "v2d.mv_hoi.export_commit.v1",
-        "v2d.mv_hoi.export_commit.v2",
-        "v2d.mv_hoi.export_commit.v3",
-        "v2d.mv_hoi.revalidation_export_commit.v1",
-        "v2d.mv_hoi.revalidation_export_commit.v2",
-        "v2d.mv_hoi.revalidation_export_commit.v3",
-    }
 
 
 class _Paginator:

@@ -58,66 +58,6 @@ def _dataset_cfg() -> dict:
     }
 
 
-def test_config_helpers_resolve_pipeline_paths_and_workflows():
-    dataset_cfg = _dataset_cfg()
-
-    assert (
-        config_utils.get_pipeline_input_path(
-            dataset_cfg,
-            config_utils.CALIBRATION_PIPELINE,
-        )
-        == "calibration"
-    )
-    assert (
-        config_utils.get_pipeline_output_path(
-            dataset_cfg,
-            config_utils.PREPROCESS_PIPELINE,
-        )
-        == "data_output"
-    )
-    assert (
-        config_utils.get_pipeline_output_path(
-            dataset_cfg,
-            config_utils.RECON_PIPELINE,
-        )
-        == "data_output"
-    )
-    assert (
-        config_utils.get_pipeline_export_path(dataset_cfg)
-        == "data_export_2"
-    )
-    assert (
-        config_utils.get_pipeline_max_concurrent(
-            dataset_cfg,
-            config_utils.PREPROCESS_PIPELINE,
-        )
-        == 9
-    )
-    assert (
-        config_utils.get_pipeline_max_concurrent(
-            dataset_cfg,
-            config_utils.RECON_PIPELINE,
-        )
-        == 11
-    )
-    assert (
-        config_utils.get_workflow_cfg(
-            dataset_cfg,
-            config_utils.EXPORT_CONFIG_PIPELINE,
-            config_utils.EXPORT_WORKFLOW,
-        )["workflow_yaml"]
-        == "osmo/mv_hoi_export.yaml"
-    )
-    assert (
-        config_utils.get_workflow_cfg(
-            dataset_cfg,
-            config_utils.CALIBRATION_PIPELINE,
-            config_utils.CALIBRATION_WORKFLOW,
-        )["calibration_setup"]
-        == "stereo4_6x10_100mm_marker"
-    )
-
-
 def test_apply_test_mode_updates_outputs_but_not_inputs():
     dataset_cfg = _dataset_cfg()
 

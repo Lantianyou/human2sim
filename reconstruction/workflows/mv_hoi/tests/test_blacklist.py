@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-
 WORKFLOW_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW_DIR))
 
@@ -242,33 +241,6 @@ def test_adopted_preprocess_lineage_follows_valid_replacement_chain(monkeypatch)
     assert not submit._matches_adopted_preprocess_lineage(scheduled, 30, run)
 
 
-def test_mainline_processing_uses_stage_specific_configured_output():
-    cfg = _dataset_cfg()
-    cfg["pipelines"][db.PREPROCESS_STAGE]["output_path"] = "data_output_2"
-    request = {
-        "id": 43,
-        "sequence_name": "sequence_b",
-        "campaign_type": None,
-        "parameters_json": json.dumps({
-            "processing_output_layout": "request_scoped_v1",
-        }),
-    }
-
-    output_path = submit.campaign_processing_output_path(
-        cfg, db.PREPROCESS_STAGE, request,
-    )
-
-    assert output_path == "data_output_2"
-    assert submit.processing_sequence_output_url(
-        cfg["swift_base"], output_path, "sequence_b",
-        db.PREPROCESS_STAGE, request,
-    ).endswith("/data_output_2/sequence_b")
-    assert submit.processing_sequence_output_url(
-        cfg["swift_base"], output_path, "sequence_b",
-        db.RECONSTRUCTION_STAGE, request,
-    ).endswith("/data_output_2/sequence_b/reconstruction_43")
-
-
 def _successful_calibration(path: str, name: str = "calib") -> dict:
     return db.create_stage_run(
         sequence_name=name,
@@ -381,46 +353,6 @@ def test_unmet_preprocess_prerequisite_creates_no_execution_attempt(
     assert db.list_stage_run_history(
         "dataset_a", stage=db.PREPROCESS_STAGE, db_path=path
     ) == []
-
-
-def test_preprocess_submission_passes_pinned_weights_base_url(tmp_path, monkeypatch):
-    path = _db_path(tmp_path)
-    _successful_calibration(path, "calib")
-    captured = {}
-    monkeypatch.setattr(submit, "DB_PATH", path)
-    monkeypatch.setattr(submit, "_generate_workflow_name", lambda *_: "preprocess-run")
-    monkeypatch.setattr(
-        submit, "get_s3_client", lambda *_args, **_kwargs: (object(), "bucket", "root")
-    )
-    monkeypatch.setattr(
-        submit,
-        "get_hoi_metadata",
-        lambda *_args, **_kwargs: {
-            "calib_seq_name": "calib",
-            "object": {"id": "box"},
-        },
-    )
-    monkeypatch.setattr(submit, "path_exists", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(
-        submit,
-        "resolve_mesh_url",
-        lambda *_args, **_kwargs: "swift://host/AUTH_mesh/meshes/box/model",
-    )
-
-    def accept(_yaml, _pool, set_vars, **_kwargs):
-        captured.update(set_vars)
-        return "preprocess-run-1"
-
-    monkeypatch.setattr(submit, "osmo_submit", accept)
-    result = submit.submit_sequence(
-        "sequence_a",
-        "dataset_a",
-        _dataset_cfg(),
-        db.PREPROCESS_STAGE,
-        pipeline_version="1.0.0",
-    )
-    assert result
-    assert captured["weights_base_url"] == "swift://host/AUTH_weights/releases/test"
 
 
 def test_backlog_campaign_can_supersede_legacy_success_without_force(

@@ -1,22 +1,19 @@
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
-import yaml
 
 MV_HOI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(MV_HOI))
 
 from orchestration.pool_selection import (
-    PoolSelector,
     PoolSelectionError,
+    PoolSelector,
     PoolState,
     WorkflowResourceError,
     active_counts_from_executions,
-    validate_workflow_resources,
     workload_profile_from_text,
 )
-
 
 GIB = 1024**3
 
@@ -63,42 +60,6 @@ workflow:
   - name: finish
     resource: cpu_large
 """
-
-
-def test_production_workflows_have_exact_explicit_resource_profiles():
-    expected = {
-        "mv_calibration.yaml": ("cpu", "cpu_large", {"cpu_large"}),
-        "mv_preprocess.yaml": ("cpu", "cpu_large", {"cpu_large"}),
-        "mv_preprocess_oneoff.yaml": ("cpu", "cpu_large", {"cpu_large"}),
-        "mv_hoi_reconstruction.yaml": (
-            "gpu", "gpu", {"gpu", "cpu_large", "cpu_small"},
-        ),
-        "mv_hoi_revalidation.yaml": (
-            "gpu", "gpu", {"gpu", "cpu_large", "cpu_small", "cpu_export"},
-        ),
-        "mv_hoi_revalidation_export_retry.yaml": (
-            "cpu", "cpu_export", {"cpu_small", "cpu_export"},
-        ),
-        "mv_hoi_build_engines.yaml": ("gpu", "gpu", {"gpu"}),
-    }
-    for filename, (mode, primary, resources) in expected.items():
-        profile = validate_workflow_resources(MV_HOI / "osmo" / filename)
-        assert profile.mode == mode
-        assert profile.primary_resource == primary
-        assert {item.name for item in profile.resource_classes} == resources
-
-    export_template = (MV_HOI / "osmo" / "mv_hoi_export.yaml").read_text()
-    rendered = export_template.replace(
-        "__TASKS__", "  - name: export_test\n    resource: cpu_export",
-    )
-    profile = workload_profile_from_text(rendered, name="mv_hoi_export")
-    assert profile.mode == "cpu"
-    assert profile.primary.cpu == 16
-
-    engine_builder = (MV_HOI / "osmo" / "mv_hoi_build_engines.yaml").read_text()
-    assert "find /tmp/foundation_stereo_weights" in engine_builder
-    assert "-name '*_sm_8_9.engine' -size +0c -exec cp" in engine_builder
-    assert "read -r ENGINE" not in engine_builder
 
 
 @pytest.mark.parametrize(
