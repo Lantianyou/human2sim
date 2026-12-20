@@ -351,16 +351,6 @@ class HandLayout:
             raise ValueError(f"{self.side} DP and fingertip semantic frames must be nonempty with equal lengths")
 
     @property
-    def wrist_body_id(self) -> int:
-        """Compatibility body ID derived from the authoritative semantic palm frame."""
-        return self.palm_frame.body_id
-
-    @property
-    def fingertip_body_ids(self) -> tuple[int, ...]:
-        """Compatibility DP-link body IDs derived from the authoritative DP frames."""
-        return tuple(frame.body_id for frame in self.dp_frames)
-
-    @property
     def collision_shape_ids(self) -> tuple[int, ...]:
         """Exact hand-owned shapes in stable semantic link order."""
         return tuple(shape for link in self.link_geometry for shape in link.shape_ids)

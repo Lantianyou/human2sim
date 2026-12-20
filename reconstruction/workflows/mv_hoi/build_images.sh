@@ -5,7 +5,7 @@
 #
 # Usage:
 #   ./build_images.sh          # build all
-#   ./build_images.sh sam2     # build only v2d_sam2
+#   ./build_images.sh sam3     # build only v2d_sam3
 #
 # Run from anywhere — paths are resolved relative to this script.
 
@@ -21,7 +21,7 @@ IMAGES=(
     v2d_face_detector
     v2d_foundation_stereo
     v2d_grounding_dino
-    v2d_sam2
+    v2d_sam3
     v2d_foundation_pose
     v2d_detectron2
     v2d_sam3d_body

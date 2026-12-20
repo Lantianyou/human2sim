@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { loadDatasetV2FromFileMap } from '../DatasetLoader';
-import type { VirtualFileMap } from '../LegacyBundleAdapter';
+import type { VirtualFileMap } from '../../types/dataset';
 import { PlaybackController } from '../PlaybackController';
 
 function npy(shape: number[], data: Float32Array | Int32Array): Uint8Array {

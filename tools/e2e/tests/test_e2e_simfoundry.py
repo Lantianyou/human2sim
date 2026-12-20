@@ -26,7 +26,7 @@ class SimFoundryTests(Fixture):
         )
         self.result = self.cfg.host_path("bundle") / "result.npz"
         self.result.parent.mkdir(parents=True)
-        self.placement = self.cfg.run_root / "vega_retarget_qa/tissue_box_simple_vega_sharpa_ik.npz"
+        self.placement = self.cfg.run_root / "vega_retarget_qa/placement.json"
         self.placement.parent.mkdir()
         self.scene = self.root / "scene with spaces"
         self.output = self.cfg.run_root / "simfoundry/fixed_scene.npz"
@@ -43,7 +43,9 @@ class SimFoundryTests(Fixture):
         bundle[3, :3, 3] = [2, 0, 3]
         np.savez(self.result, camera_to_world_transform=bundle, camera_is_valid=[False] * 3 + [True])
         place = np.array([[0, -1, 0, 1], [1, 0, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]])
-        np.savez(self.placement, T_place=place, scene_scale=2.0, T_reduced_to_fixed=np.eye(4) * 99)
+        self.placement.write_text(
+            json.dumps({"T_place": place.tolist(), "scene_scale": 2.0})
+        )
         self.info = self.scene / "s11_sim/scene_objects_info.json"
         self.info.write_text(
             json.dumps(
@@ -148,6 +150,9 @@ class SimFoundryTests(Fixture):
     def test_compile_activate_consume_and_disable(self):
         mesh = self.result.parent / "scene_collision_mesh.obj"
         mesh.write_text("legacy")
+        (self.result.parent / "manifest.json").write_text(
+            json.dumps({"static_scene": {"collision_mesh": "scene_collision_mesh.obj"}})
+        )
         self.run_cli("simfoundry", "--scene", str(self.scene))
         self.assertFalse(load_config(self.cfg.path).stage("simfoundry"))
         self.run_cli(

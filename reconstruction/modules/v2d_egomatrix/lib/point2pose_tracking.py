@@ -127,7 +127,7 @@ def track(
     hand_tracks = tracks(root) if (root / "hand_tracks.json").exists() else {}
     mano = load_mano_right_model(mano_assets_root) if mano_assets_root else None
     mesh = trimesh.load(mesh_path, force="mesh", process=False)
-    raw = Surface(mesh.vertices, mesh.faces)
+    raw = Surface(mesh.vertices, mesh.faces, max_faces=20_000)
     tracker = create_tracker(weights_dir, device)
     paths = sorted((root / "frames").glob("[0-9]*.png"))
 

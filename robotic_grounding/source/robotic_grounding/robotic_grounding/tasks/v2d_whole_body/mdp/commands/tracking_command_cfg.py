@@ -76,7 +76,7 @@ class TrackingCommandCfg(CommandTermCfg):
     joint_names: list[str] = [".*"]
     """Joint name patterns to track (IsaacLab ordering)."""
 
-    file_joint_names: list[str] | None = None
+    robot_joint_names: list[str] | None = None
     """Joint names in the motion file (for reordering). Auto-detected from parquet."""
 
     # EE tracking

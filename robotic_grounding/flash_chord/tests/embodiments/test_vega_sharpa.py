@@ -152,7 +152,6 @@ def test_palm_dp_and_true_fingertip_frames_are_explicit():
         assert hand.palm_frame.name == f"{side}_hand_C_MC"
         assert builder.body_label[hand.palm_frame.body_id].endswith(f"/{side}_hand_C_MC")
         assert hand.palm_frame.body_to_frame_pos == (0.0, 0.0, 0.0)
-        assert hand.wrist_body_id == hand.palm_frame.body_id
         contact_names = {link.link_name for link in hand.contact_links}
         assert contact_names == _OBJECT_CONTACT_LINKS
 
@@ -160,7 +159,6 @@ def test_palm_dp_and_true_fingertip_frames_are_explicit():
         assert tuple(frame.name for frame in hand.fingertip_frames) == tuple(
             f"{side}_{digit}_fingertip" for digit in _DIGITS
         )
-        assert hand.fingertip_body_ids == tuple(frame.body_id for frame in hand.dp_frames)
         for dp, tip in zip(hand.dp_frames, hand.fingertip_frames, strict=True):
             assert builder.body_label[dp.body_id].endswith(f"/{dp.name}")
             assert dp.body_to_frame_pos == (0.0, 0.0, 0.0)

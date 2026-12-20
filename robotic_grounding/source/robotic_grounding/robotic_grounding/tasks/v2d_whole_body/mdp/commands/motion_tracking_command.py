@@ -153,18 +153,24 @@ class MotionTrackingCommand(CommandTerm):
         )
         ordered_joint_pos: list[torch.Tensor] = []
         for motion in motions:
-            file_names = motion.file_joint_names or cfg.file_joint_names
+            robot_joint_names = motion.robot_joint_names or cfg.robot_joint_names
             positions = motion.robot_joint_positions.float()
-            if file_names is not None:
+            if robot_joint_names:
                 missing = [
-                    name for name in self._tracked_joint_names if name not in file_names
+                    name
+                    for name in self._tracked_joint_names
+                    if name not in robot_joint_names
                 ]
                 if missing:
                     raise ValueError(
                         f"Motion is missing tracked joints {missing} ({motion_files[len(ordered_joint_pos)]})."
                     )
                 positions = positions[
-                    :, [file_names.index(name) for name in self._tracked_joint_names]
+                    :,
+                    [
+                        robot_joint_names.index(name)
+                        for name in self._tracked_joint_names
+                    ],
                 ]
             ordered_joint_pos.append(positions)
         joint_pos = self._pad_bank(ordered_joint_pos, "joint positions")

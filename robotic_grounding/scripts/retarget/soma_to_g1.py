@@ -235,13 +235,10 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Print per-frame IK diagnostics (which task has the largest "
-            "residual, total iterations, max_iter saturation, and joint "
-            "position-limit saturation) for frames whose total residual or "
-            "iteration count exceeds the thresholds set by "
-            "--diagnose-ik-error-threshold / --diagnose-ik-iter-fraction. "
-            "Also prints a top-K worst-frame summary at the end. Use to "
-            "isolate which IK targets are dominating the QP at frames "
-            "where the robot looks weird."
+            "residual and joint position-limit saturation) for frames whose "
+            "total residual exceeds --diagnose-ik-error-threshold or whose "
+            "joints saturate. Also prints a top-K worst-frame summary at the "
+            "end."
         ),
     )
     parser.add_argument(
@@ -253,17 +250,6 @@ def parse_args() -> argparse.Namespace:
             "in meters) above which --diagnose-ik prints a one-line "
             "report. Default 0.05 m catches obvious failures while "
             "keeping clean frames silent. Ignored without --diagnose-ik."
-        ),
-    )
-    parser.add_argument(
-        "--diagnose-ik-iter-fraction",
-        type=float,
-        default=0.9,
-        help=(
-            "Fraction of `max_iter` above which --diagnose-ik flags a "
-            "frame as 'iter-saturated' and prints a one-line report. "
-            "Default 0.9 (e.g. 180/200) catches solves that almost ran "
-            "out of budget. Ignored without --diagnose-ik."
         ),
     )
     parser.add_argument(
@@ -688,7 +674,6 @@ def main() -> None:
         for k in range(q_size):
             label = name if q_size == 1 else f"{name}[{k}]"
             q_idx_to_joint_name[q_start + k] = label
-    diag_iter_threshold = int(kin.max_iter * float(args.diagnose_ik_iter_fraction))
     diag_error_threshold = float(args.diagnose_ik_error_threshold)
     # (frame, total error, dominant task/error, iterations, saturation count/sample)
     diag_offenders: list[tuple[int, float, str, float, int, int, str]] = []
@@ -780,16 +765,14 @@ def main() -> None:
                     f"{q_idx_to_joint_name.get(first_sat_idx, f'q[{first_sat_idx}]')}"
                     f"({side})"
                 )
-            iter_saturated = n_iter >= diag_iter_threshold
             # Use the absolute source index in viewer-facing diagnostics.
             abs_idx = start_frame + frame_idx
-            if total_err >= diag_error_threshold or iter_saturated or n_sat > 0:
+            if total_err >= diag_error_threshold or n_sat > 0:
                 tqdm.write(
                     f"[ik-diag] frame={abs_idx:5d} (loop_idx={frame_idx:5d}) "
                     f"total_err={total_err:.4f} "
                     f"dom={dom_task}={dom_err:.4f} "
-                    f"iters={n_iter}/{kin.max_iter}"
-                    f"{' SAT_ITER' if iter_saturated else ''} "
+                    f"iters={n_iter} "
                     f"sat_joints={n_sat}"
                     f"{f' (e.g. {sample_sat})' if sample_sat else ''}"
                 )
@@ -1057,8 +1040,7 @@ def main() -> None:
         if not diag_offenders:
             print(
                 f"[ik-diag] No frames flagged "
-                f"(total_err < {diag_error_threshold} m, iters < "
-                f"{diag_iter_threshold}/{kin.max_iter}, no saturated joints)."
+                f"(total_err < {diag_error_threshold} m, no saturated joints)."
             )
         else:
             # Rank by total task residual, then iteration count.
@@ -1088,7 +1070,7 @@ def main() -> None:
                 print(
                     f"  frame={abs_idx:5d} total_err={total_err:.4f} "
                     f"dom={dom_task}={dom_err:.4f} "
-                    f"iters={n_iter}/{kin.max_iter}{sat_str}"
+                    f"iters={n_iter}{sat_str}"
                 )
             # Summarize the dominant task across flagged frames.
             per_task_sum: dict[str, float] = dict.fromkeys(ik_task_names, 0.0)

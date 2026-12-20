@@ -9,7 +9,7 @@ import pickle
 import numpy as np
 import pytest
 
-from v2d.pipelines.export_result_threejs_scene import _try_hand_meshes
+from v2d.common.mano import load_mano_right_model, mano_vertices_world
 from v2d.pipelines.run_ego_reconstruction import _export_h2s_dataset
 from v2d_dataset import SceneDatasetReader, legacy_bundle_to_h2s
 
@@ -59,14 +59,14 @@ def test_hand_mesh_export_with_cache_upgrade(tmp_path):
     _write_rig(tmp_path)
     args = argparse.Namespace(
         output_dir=tmp_path, video="unused.mp4", undistort=False,
-        threejs_mano_assets_root=tmp_path, export_h2s_dataset=True,
+        mano_weights=str(tmp_path), export_h2s_dataset=True,
     )
     pack = tmp_path / "result.h2s"
     pack.mkdir()
     (pack / "dataset.json").write_text("{}")
     assert _export_h2s_dataset(args, result) == pack
     reader = SceneDatasetReader(pack)
-    reference, _ = _try_hand_meshes(arrays, list(range(4)), tmp_path)
+    model = load_mano_right_model(tmp_path)
     for side, sign in (("left", -1), ("right", 1)):
         mesh = reader.manifest.metadata["hand_meshes"][side]
         vertices = np.load(pack / mesh["vertices"])
@@ -77,7 +77,7 @@ def test_hand_mesh_export_with_cache_upgrade(tmp_path):
         np.testing.assert_allclose(vertices[0, 1], [1 + sign * 0.1, 2, 3.5])
         np.testing.assert_allclose(vertices[1, 1], [1, 2.1, 3.5])
         np.testing.assert_array_equal(vertices[2], 0)
-        np.testing.assert_allclose(vertices[3], reference[side]["frames"][3]["vertices"], atol=1e-5)
+        np.testing.assert_allclose(vertices[3], mano_vertices_world(model, arrays, side, 3), atol=1e-5)
         np.testing.assert_allclose(
             reader.load_hand_track(side)["finger_pose"], arrays[f"hand_{side}_finger_pose"]
         )

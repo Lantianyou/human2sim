@@ -3,7 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { ComponentRef } from 'react';
-import { buildPinholeProjectionMatrix } from '../engine/cameraMath';
+import { buildPinholeProjectionMatrix, computeOrbitFraming } from '../engine/cameraMath';
 import { studioPlayback } from '../engine/PlaybackController';
 import { useUIStore } from '../state/uiStore';
 import type { CameraIntrinsics } from '../types/dataset';
@@ -21,14 +21,14 @@ interface CameraSystemProps {
  * - `follow`: smooth third-person chase camera tracking the manipulated object.
  */
 export function CameraSystem({ intrinsics }: CameraSystemProps) {
-  const { camera, size, gl, renderer } = useThree() as unknown as {
+  const { camera, size, renderer } = useThree() as unknown as {
     camera: THREE.PerspectiveCamera;
     size: { width: number; height: number };
-    gl?: THREE.WebGLRenderer;
     renderer?: THREE.WebGLRenderer;
   };
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const cameraPreset = useUIStore((s) => s.cameraPreset);
+  const dataset = useUIStore((s) => s.dataset);
   const snapshotRequestId = useUIStore((s) => s.snapshotRequestId);
   const lastSnapRef = useRef(snapshotRequestId);
 
@@ -44,57 +44,31 @@ export function CameraSystem({ intrinsics }: CameraSystemProps) {
   // Restore standard perspective projection & auto-frame around active scene when switching to Orbit
   useEffect(() => {
     if (cameraPreset !== 'egocam') {
-      camera.fov = 44;
+      const framing = computeOrbitFraming(studioPlayback.getBuffers(), intrinsics);
+      camera.fov = framing.fov;
       camera.aspect = Math.max(0.1, size.width / Math.max(1, size.height));
       camera.near = 0.02;
       camera.far = 100;
+      camera.up.set(0, 1, 0);
       camera.updateProjectionMatrix();
       if (cameraPreset === 'orbit') {
-        const hasObj = studioPlayback.sampleObjectMatrix(objMat.current);
-        const hasCam = studioPlayback.sampleCameraMatrix(camMat.current);
-        if (hasObj) {
-          target.current.setFromMatrixPosition(objMat.current);
-        } else {
-          target.current.set(0.0, 0.08, 0.0);
-        }
-        if (hasCam) {
-          pos.current.setFromMatrixPosition(camMat.current);
-          const dist = pos.current.distanceTo(target.current);
-          if (dist > 0.15 && dist < 5.0) {
-            // Position slightly above and to the right of frame-0 EgoCam looking at object
-            camera.position.set(
-              pos.current.x + 0.35,
-              pos.current.y + 0.35,
-              pos.current.z + 0.35,
-            );
-          } else {
-            camera.position.set(
-              target.current.x + 0.55,
-              target.current.y + 0.48,
-              target.current.z + 0.72,
-            );
-          }
-        } else {
-          camera.position.set(
-            target.current.x + 0.55,
-            target.current.y + 0.48,
-            target.current.z + 0.72,
-          );
-        }
+        target.current.copy(framing.target);
+        camera.position.copy(framing.position);
+        camera.lookAt(target.current);
+        camera.updateMatrixWorld(true);
         if (controlsRef.current) {
           controlsRef.current.target.copy(target.current);
           controlsRef.current.update();
         }
       }
     }
-  }, [cameraPreset, camera, size.width, size.height, intrinsics]);
+  }, [cameraPreset, dataset, camera, size.width, size.height, intrinsics]);
 
   // Handle PNG snapshot export requests from TopToolbar
   useEffect(() => {
     if (snapshotRequestId === lastSnapRef.current) return;
     lastSnapRef.current = snapshotRequestId;
-    const activeRenderer = renderer ?? gl;
-    const canvas = activeRenderer?.domElement;
+    const canvas = renderer?.domElement;
     if (!canvas) return;
     try {
       const dataUrl = canvas.toDataURL('image/png');
@@ -105,7 +79,7 @@ export function CameraSystem({ intrinsics }: CameraSystemProps) {
     } catch {
       // Ignore tainted or non-preserveDrawingBuffer canvas snapshots
     }
-  }, [snapshotRequestId, gl, renderer]);
+  }, [snapshotRequestId, renderer]);
 
   useFrame((_state, delta) => {
     // Master imperative timeline advance (zero React state updates)

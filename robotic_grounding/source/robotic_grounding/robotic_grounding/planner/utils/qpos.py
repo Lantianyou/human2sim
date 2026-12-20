@@ -132,25 +132,12 @@ def wrist_ee_error_from_qpos(
 
 def root_fix_component_set(
     components: tuple[str, ...] | list[str] = (),
-    *,
-    fix_root_pos: bool = False,
-    fix_root_rot: bool = False,
-    fix_root_z: bool = False,
-    fix_root_rp: bool = False,
 ) -> set[str]:
-    """Merge the generalized root component list with legacy root flags."""
+    """Validate and return the set of pinned root components."""
     result = set(components or ())
     invalid = result.difference(ROOT_FIX_COMPONENTS)
     if invalid:
         raise ValueError(f"Unknown root fix component(s): {sorted(invalid)}")
-    if fix_root_pos:
-        result.update(("x", "y", "z"))
-    if fix_root_z:
-        result.add("z")
-    if fix_root_rot:
-        result.update(("roll", "pitch", "yaw"))
-    if fix_root_rp:
-        result.update(("roll", "pitch"))
     return result
 
 
@@ -181,10 +168,6 @@ def build_full_qpos(
     model: mujoco.MjModel,
     T_save: int,
     fix_lower_body: bool = False,
-    fix_root_pos: bool = False,
-    fix_root_rot: bool = False,
-    fix_root_z: bool = False,
-    fix_root_rp: bool = False,
     fix_root_components: tuple[str, ...] | list[str] = (),
 ) -> tuple[np.ndarray, dict[int, int], list[int], list[int]]:
     """Combine planned body + reference fingers + (optionally fixed) parts."""
@@ -193,13 +176,7 @@ def build_full_qpos(
     body_map = build_body_joint_mapping(model)
     l_finger_map = build_finger_mapping(model, ref_data.get("left_joint_names", []))
     r_finger_map = build_finger_mapping(model, ref_data.get("right_joint_names", []))
-    fixed_root = root_fix_component_set(
-        fix_root_components,
-        fix_root_pos=fix_root_pos,
-        fix_root_rot=fix_root_rot,
-        fix_root_z=fix_root_z,
-        fix_root_rp=fix_root_rp,
-    )
+    fixed_root = root_fix_component_set(fix_root_components)
 
     for t in range(T_save):
         t_plan = min(t, planned_qpos.shape[0] - 1)

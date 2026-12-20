@@ -75,8 +75,7 @@ class ImportTests(Fixture):
     def setUp(self):
         super().setUp()
         self.source = self.root / "Point2Pose result"
-        (self.source / "threejs_scene").mkdir(parents=True)
-        (self.source / "threejs_scene/index.html").write_text("<html></html>")
+        self.source.mkdir(parents=True)
         (self.source / "mesh.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
         tracking = {
             "backend": "point2pose",

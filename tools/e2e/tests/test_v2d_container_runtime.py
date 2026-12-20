@@ -109,7 +109,7 @@ class UvEnvRootsAndResolutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "envs"
             sam3_env = _make_fake_uv_env(root, "v2d_sam3")
-            hand_env = _make_fake_uv_env(root, "v2d_hand_utils")
+            recon_core_env = _make_fake_uv_env(root, "recon_core")
             env = {
                 k: v
                 for k, v in os.environ.items()
@@ -122,8 +122,8 @@ class UvEnvRootsAndResolutionTests(unittest.TestCase):
                     (sam3_env / "bin" / "python", sam3_env),
                 )
                 self.assertEqual(
-                    self.container._resolve_uv_python("v2d_wilor"),
-                    (hand_env / "bin" / "python", hand_env),
+                    self.container._resolve_uv_python("v2d_egomatrix"),
+                    (recon_core_env / "bin" / "python", recon_core_env),
                 )
 
 
@@ -377,7 +377,7 @@ class ReconCoreAliasTests(unittest.TestCase):
             root = Path(tmp) / "envs"
             recon_core_dir = _make_fake_uv_env(root, "recon_core")
             with mock.patch.dict(os.environ, {"V2D_UV_ENV_ROOT": str(root)}, clear=True):
-                for module in (*self.container.RECON_CORE_MODULES, "v2d_sam2"):
+                for module in self.container.RECON_CORE_MODULES:
                     resolved = self.container._resolve_uv_python(f"{module}:latest")
                     self.assertIsNotNone(resolved, module)
                     assert resolved is not None

@@ -20,10 +20,7 @@ RECON_CORE_MODULES: tuple[str, ...] = (
 )
 
 _UV_FALLBACK_ALIASES: dict[str, tuple[str, ...]] = {
-    "v2d_hamer": ("v2d_hand_utils",),
-    "v2d_wilor": ("v2d_hand_utils",),
-    "v2d_sam2": ("v2d_sam3", RECON_CORE_ENV_NAME),
-    **{module: (RECON_CORE_ENV_NAME,) for module in RECON_CORE_MODULES},
+    module: (RECON_CORE_ENV_NAME,) for module in RECON_CORE_MODULES
 }
 
 _PATH_PREPEND_KEYS = {"PATH", "PYTHONPATH", "LD_LIBRARY_PATH"}

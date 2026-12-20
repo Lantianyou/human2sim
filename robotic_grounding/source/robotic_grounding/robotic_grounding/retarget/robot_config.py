@@ -7,8 +7,7 @@ Reads a two-file bundle per robot:
 * ``configs/<robot>/frame_alignment.json`` -> world axis swap + per-bone
   rotation/translation corrections that map the source skeleton frame
   into the robot frame.
-* ``configs/<robot>/retargeter.json`` -> URDF, IK map, foot framing,
-  optional posture-task weights.
+* ``configs/<robot>/retargeter.json`` -> URDF, IK map, foot framing.
 
 Files of either shape can be supplied to :func:`load_robot_config`, which
 returns a :class:`RobotRetargetConfig` whose ``r_per_bone`` and
@@ -34,9 +33,7 @@ Convention rules (must match anything that consumes a
 
 Schema is intentionally minimal. Bump ``schema_version`` for changes
 that are not backward-compatible (renamed/removed fields, or fields
-whose defaults would silently alter existing IK behaviour). Optional
-fields whose missing-value default is a strict no-op (e.g.
-``posture_task`` defaulting to all-zero costs) do not need a bump.
+whose defaults would silently alter existing IK behaviour).
 """
 
 from __future__ import annotations
@@ -64,40 +61,6 @@ class IkMapEntry:
     soma_joint: str
     position_cost: float
     orientation_cost: float
-
-
-@dataclass(frozen=True)
-class PostureTaskConfig:
-    """Posture-regularization weights for the per-frame IK QP.
-
-    Both costs default to ``0.0`` which means "no posture term at all"
-    -- the JSON block is optional, and configs that omit it land at
-    these defaults so existing behaviour is preserved bit-for-bit.
-
-    The two costs are wired into Pink ``PostureTask`` instances that
-    only act on the actuated DoFs (Pink strips the floating-base
-    tangent prefix automatically). They are independent: ``q0_cost``
-    pulls every frame's ``q`` toward ``robot.q0`` (a stationary
-    regularizer), while ``q_prev_cost`` pulls toward the previous
-    frame's IK solution (a temporal smoother).
-
-    Attributes:
-        q0_cost: Cost weight (``[homogeneous_cost] / rad``) for the
-            "regularize toward ``robot.q0``" posture term. ``0.0``
-            disables the term entirely.
-        q_prev_cost: Cost weight for the "track previous-frame ``q``"
-            posture term. On frame 0 this collapses to a pull toward
-            ``q0`` (since the warm-start ``qpos`` is ``q0``).
-        lm_damping: Levenberg-Marquardt damping used by both posture
-            tasks. Same units as Pink's ``Task.lm_damping``.
-        gain: Pink task gain in ``[0, 1]`` (low-pass-style filtering on
-            the posture error). ``1.0`` is dead-beat tracking.
-    """
-
-    q0_cost: float = 0.0
-    q_prev_cost: float = 0.0
-    lm_damping: float = 0.0
-    gain: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -147,10 +110,6 @@ class RobotRetargetConfig:
             decide which rows must satisfy the q0-residual invariant;
             joints whose corrections were tuned empirically are
             intentionally absent from this list.
-        posture_task: Optional posture-regularization weights. Defaults
-            to all-zero costs (no posture term), which is a strict
-            no-op compatible with the existing SOMA bit-equivalence
-            regression. Consumed by ``WholeBodyKinematics``.
     """
 
     robot_name: str
@@ -167,7 +126,6 @@ class RobotRetargetConfig:
     t_per_link: dict[str, np.ndarray] = field(default_factory=dict)
     joint_translation_offsets: dict[str, np.ndarray] = field(default_factory=dict)
     auto_derived_joints: list[str] = field(default_factory=list)
-    posture_task: PostureTaskConfig = field(default_factory=PostureTaskConfig)
 
 
 def _decode_rotation(
@@ -229,51 +187,6 @@ def _check_required_fields(
     missing = [name for name in required if name not in payload]
     if missing:
         raise ValueError(f"{path}: missing required fields: {missing}.")
-
-
-def _parse_posture_task(payload: dict[str, Any], path: Path) -> PostureTaskConfig:
-    """Parse the optional ``posture_task`` block from a retargeter payload.
-
-    Missing block -> all-zero defaults, which the IK runtime treats as
-    "no posture term"; this is the strict no-op path for backward
-    compatibility with configs predating this field.
-    """
-    raw = payload.get("posture_task")
-    if raw is None:
-        return PostureTaskConfig()
-    if not isinstance(raw, dict):
-        raise ValueError(
-            f"{path}: 'posture_task' must be an object, got " f"{type(raw).__name__}."
-        )
-    allowed = {"q0_cost", "q_prev_cost", "lm_damping", "gain"}
-    unknown = set(raw) - allowed
-    if unknown:
-        raise ValueError(
-            f"{path}: 'posture_task' contains unknown fields {sorted(unknown)}; "
-            f"expected a subset of {sorted(allowed)}."
-        )
-    q0_cost = float(raw.get("q0_cost", 0.0))
-    q_prev_cost = float(raw.get("q_prev_cost", 0.0))
-    lm_damping = float(raw.get("lm_damping", 0.0))
-    gain = float(raw.get("gain", 1.0))
-    if q0_cost < 0.0 or q_prev_cost < 0.0:
-        raise ValueError(
-            f"{path}: 'posture_task' costs must be non-negative; got "
-            f"q0_cost={q0_cost}, q_prev_cost={q_prev_cost}."
-        )
-    if lm_damping < 0.0:
-        raise ValueError(
-            f"{path}: 'posture_task.lm_damping' must be non-negative; got "
-            f"{lm_damping}."
-        )
-    if not 0.0 <= gain <= 1.0:
-        raise ValueError(f"{path}: 'posture_task.gain' must be in [0, 1]; got {gain}.")
-    return PostureTaskConfig(
-        q0_cost=q0_cost,
-        q_prev_cost=q_prev_cost,
-        lm_damping=lm_damping,
-        gain=gain,
-    )
 
 
 def _load_frame_alignment(alignment_path: Path) -> tuple[
@@ -362,7 +275,6 @@ def _load_retargeter(
     float,
     str,
     dict[str, np.ndarray],
-    PostureTaskConfig,
 ]:
     """Read ``retargeter.json``; cross-check robot_name/source_model with frame_alignment."""
     with retargeter_path.open() as f:
@@ -433,8 +345,6 @@ def _load_retargeter(
             context=f"{retargeter_path}: per_link_tweaks[{robot_frame!r}]",
         )
 
-    posture_task = _parse_posture_task(payload, retargeter_path)
-
     return (
         urdf_path,
         package_dirs,
@@ -443,7 +353,6 @@ def _load_retargeter(
         ankle_roll_offset,
         base_source_joint,
         per_link_tweaks,
-        posture_task,
     )
 
 
@@ -523,7 +432,6 @@ def load_robot_config(
         ankle_roll_offset,
         base_source_joint,
         per_link_tweaks,
-        posture_task,
     ) = _load_retargeter(
         retargeter_path,
         robot_name=robot_name,
@@ -562,7 +470,6 @@ def load_robot_config(
         t_per_link=t_per_link,
         joint_translation_offsets=t_offsets,
         auto_derived_joints=auto_derived_joints,
-        posture_task=posture_task,
     )
 
 
@@ -570,7 +477,6 @@ __all__ = [
     "CONFIGS_DIR",
     "SCHEMA_VERSION",
     "IkMapEntry",
-    "PostureTaskConfig",
     "RobotRetargetConfig",
     "load_robot_config",
 ]

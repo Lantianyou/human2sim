@@ -62,11 +62,10 @@ class StageContractTests(unittest.TestCase):
         self.rl_checkpoint.write_bytes(b"checkpoint")
 
         self.bundle_source = self.root / "bundle_src"
-        (self.bundle_source / "threejs_scene").mkdir(parents=True)
+        self.bundle_source.mkdir(parents=True)
         (self.bundle_source / "result.npz").write_bytes(b"npz")
         (self.bundle_source / "mesh.obj").write_text("v 0 0 0\n")
         (self.bundle_source / "manifest.json").write_text("{}")
-        (self.bundle_source / "threejs_scene/index.html").write_text("<html/>")
 
     def _make_config(
         self,
@@ -138,10 +137,10 @@ class StageContractTests(unittest.TestCase):
         self.assertEqual(len(name_a.rsplit("-", 1)[1]), 8)
         self.assertEqual(len(name_b.rsplit("-", 1)[1]), 8)
 
-        # Without run_root, legacy format is preserved.
+        # Deterministic hashed container name for a given run_root.
         self.assertEqual(
-            _default_container_name("latest", 0),
-            "robotic-grounding-latest-gpu0",
+            _default_container_name("v2", 1, cfg_a.run_root),
+            name_a,
         )
 
         # Older configs without the hash suffix still validate cleanly.

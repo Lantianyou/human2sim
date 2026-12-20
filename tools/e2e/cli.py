@@ -190,12 +190,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="skip reconstruction package, image/venv, and weight setup",
     )
-    setup.add_argument(
-        "--accept-nvidia-model-eula",
-        action="store_true",
-        default=None,
-        help=argparse.SUPPRESS,
-    )
 
     subparsers.add_parser(
         "doctor", help="check configured tools, runtimes, GPU, and mounts"
@@ -226,20 +220,6 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="trust --object-mesh scale directly instead of estimating scale with Point2Pose and metric depth",
-    )
-    solver = reconstruct.add_mutually_exclusive_group()
-    solver.add_argument(
-        "--egomatrix",
-        action="store_false",
-        dest="run_gsplat_refinement",
-        default=None,
-        help="use EgoMatrix even if the saved configuration specifies 2DGS",
-    )
-    solver.add_argument(
-        "--run-gsplat-refinement",
-        action="store_true",
-        default=None,
-        help="use legacy 2DGS refinement instead of the default EgoMatrix reconstruction",
     )
     contact = reconstruct.add_mutually_exclusive_group()
     contact.add_argument("--haco-root", type=Path, help="provisioned HACO_RELEASE checkout with HaMeR checkpoint")
@@ -1174,18 +1154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ConfigError(
                     "--skip-object-scale-estimation requires --object-mesh"
                 )
-            run_gsplat_refinement = bool(
-                _stage_value(
-                    args,
-                    config,
-                    "reconstruct",
-                    "run_gsplat_refinement",
-                    default=False,
-                )
-            )
             if args.haco_npz or args.haco_root:
-                if run_gsplat_refinement:
-                    raise ConfigError("HACO is incompatible with --run-gsplat-refinement")
                 contact = {"haco_npz": args.haco_npz, "haco_root": args.haco_root}
             else:
                 contact = {k: config.stage("reconstruct").get(k) for k in ("haco_npz", "haco_root")}
@@ -1237,7 +1206,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "hand_tracking": "vidihand",
                 "segmentation_backend": "sam3",
                 "skip_object_scale_estimation": skip_object_scale_estimation,
-                "run_gsplat_refinement": run_gsplat_refinement,
                 "run_static_scene": run_static_scene,
                 "gw_use_pam": gw_use_pam,
                 "gw_difix_enhance": gw_difix_enhance,
@@ -1248,13 +1216,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if gw_iterations is not None:
                 parameters["gw_iterations"] = gw_iterations
             recon_inputs: dict[str, Path | None] = {"video": video}
-            if not run_gsplat_refinement:
-                for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
-                    parameters[name] = _stage_value(args, config, "reconstruct", name, default=default)
-                for name, source in contact.items():
-                    if source:
-                        parameters[name] = Path(source).resolve()
-                        recon_inputs[name] = Path(source)
+            for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
+                parameters[name] = _stage_value(args, config, "reconstruct", name, default=default)
+            for name, source in contact.items():
+                if source:
+                    parameters[name] = Path(source).resolve()
+                    recon_inputs[name] = Path(source)
             if object_mesh is not None:
                 parameters["object_mesh"] = object_mesh
                 recon_inputs["object_mesh"] = object_mesh

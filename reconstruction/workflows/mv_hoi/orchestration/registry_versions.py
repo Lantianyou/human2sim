@@ -28,7 +28,7 @@ MANAGED_IMAGES: tuple[tuple[str, str], ...] = (
     ("v2d_face_detector", "mv_hoi_face_detector"),
     ("v2d_foundation_stereo", "mv_hoi_foundation_stereo"),
     ("v2d_grounding_dino", "mv_hoi_grounding_dino"),
-    ("v2d_sam2", "mv_hoi_sam2"),
+    ("v2d_sam3", "mv_hoi_sam2"),
     ("v2d_foundation_pose", "mv_hoi_foundation_pose"),
     ("v2d_detectron2", "mv_hoi_detectron2"),
     ("v2d_sam3d_body", "mv_hoi_sam3d_body"),

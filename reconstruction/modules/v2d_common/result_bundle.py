@@ -27,6 +27,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from v2d.common.datatypes import CameraIntrinsics, Transform3d
+from v2d.common.sh_rotation import rotate_sh_f_rest
 
 
 _TEXTURE_KEYS = {
@@ -67,77 +68,6 @@ def _quat_wxyz_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
         ],
         axis=-1,
     )
-
-
-def _rotate_sh_f_rest_fallback(f_rest: np.ndarray, R: np.ndarray) -> np.ndarray:
-    """Exact Wigner-D real SH rotation for channel-major 3DGS ``f_rest`` (degrees 1-3)."""
-    try:
-        from v2d_dataset.sh_rotation import rotate_sh_f_rest as _ext_rot  # noqa: PLC0415
-        return _ext_rot(f_rest, R)
-    except Exception:
-        pass
-
-    arr = np.asarray(f_rest)
-    orig_dtype = arr.dtype
-    squeeze = arr.ndim == 1
-    arr2d = arr[None, :] if squeeze else arr
-    n, total = arr2d.shape
-    if total == 0 or total % 3 != 0:
-        return arr.copy()
-    k = total // 3
-    deg_map = {3: 1, 8: 2, 15: 3}
-    if k not in deg_map:
-        return arr.copy()
-    max_deg = deg_map[k]
-    R_arr = np.asarray(R, dtype=np.float64).reshape(3, 3)
-
-    # Quasi-uniform probe directions on S^2 for exact projection D^(l)(R) = P_l(R) @ P_l^+.
-    idx = np.arange(24, dtype=np.float64) + 0.5
-    zz = 1.0 - 2.0 * idx / 24.0
-    rr = np.sqrt(np.maximum(0.0, 1.0 - zz * zz))
-    th = np.pi * (3.0 - np.sqrt(5.0)) * idx
-    dirs = np.stack([rr * np.cos(th), rr * np.sin(th), zz], axis=-1)
-    dirs /= np.linalg.norm(dirs, axis=-1, keepdims=True)
-    rot_dirs = dirs @ R_arr.T
-
-    def _band(l: int, d: np.ndarray) -> np.ndarray:
-        x, y, z = d[:, 0], d[:, 1], d[:, 2]
-        if l == 1:
-            c1 = 0.4886025119029199
-            return np.stack([-c1 * y, c1 * z, -c1 * x], axis=-1)
-        xx, yy, z2 = x * x, y * y, z * z
-        if l == 2:
-            return np.stack([
-                1.0925484305920792 * x * y,
-                -1.0925484305920792 * y * z,
-                0.31539156525252005 * (2.0 * z2 - xx - yy),
-                -1.0925484305920792 * x * z,
-                0.5462742152960396 * (xx - yy),
-            ], axis=-1)
-        return np.stack([
-            -0.5900435899266435 * y * (3.0 * xx - yy),
-            2.890611442640554 * x * y * z,
-            -0.4570457994644658 * y * (4.0 * z2 - xx - yy),
-            0.3731763325901154 * z * (2.0 * z2 - 3.0 * xx - 3.0 * yy),
-            -0.4570457994644658 * x * (4.0 * z2 - xx - yy),
-            1.445305721320277 * z * (xx - yy),
-            -0.5900435899266435 * x * (xx - 3.0 * yy),
-        ], axis=-1)
-
-    D = np.zeros((k, k), dtype=np.float64)
-    off = 0
-    for l in range(1, max_deg + 1):
-        sz = 2 * l + 1
-        P = _band(l, dirs).T
-        P_rot = _band(l, rot_dirs).T
-        D[off : off + sz, off : off + sz] = P_rot @ np.linalg.pinv(P)
-        off += sz
-
-    reshaped = arr2d.astype(np.float64, copy=False).reshape(n, 3, k)
-    out = (reshaped @ D.T).reshape(n, total)
-    if np.issubdtype(orig_dtype, np.floating):
-        out = out.astype(orig_dtype)
-    return out[0] if squeeze else out
 
 
 def _f_rest_property_names(prop_names: set[str]) -> list[str]:
@@ -367,7 +297,7 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
 
         if sh_rest_names:
             f_rest = np.stack([verts[name] for name in sh_rest_names], axis=-1).astype(np.float64)
-            f_rest_rot = _rotate_sh_f_rest_fallback(f_rest, R)
+            f_rest_rot = rotate_sh_f_rest(f_rest, R)
             for i, name in enumerate(sh_rest_names):
                 verts[name] = f_rest_rot[:, i].astype(verts[name].dtype)
 
@@ -427,7 +357,7 @@ def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) 
                         tokens[i_tok] = _format_obj_float(val)
             if sh_indices:
                 sh_vec = np.array([float(tokens[i]) for i in sh_indices], dtype=np.float64)
-                sh_rot = _rotate_sh_f_rest_fallback(sh_vec, R)
+                sh_rot = rotate_sh_f_rest(sh_vec, R)
                 for i_tok, val in zip(sh_indices, sh_rot):
                     tokens[i_tok] = _format_obj_float(val)
             out_lines[row_idx] = " ".join(tokens) + "\n"

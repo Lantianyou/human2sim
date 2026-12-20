@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from v2d_dataset.env_lighting import extract_env_lighting, save_env_lighting
-from v2d_dataset.legacy_adapter import h2s_to_legacy_bundle, legacy_bundle_to_h2s
+from v2d_dataset.legacy_adapter import legacy_bundle_to_h2s
 from v2d_dataset.reader import SceneDatasetReader, load_scene_dataset
 from v2d_dataset.schema import (
     DATASET_SCHEMA_VERSION,
@@ -52,7 +52,6 @@ __all__ = [
     "eval_sh",
     "export_isaac_usd",
     "extract_env_lighting",
-    "h2s_to_legacy_bundle",
     "legacy_bundle_to_h2s",
     "load_scene_dataset",
     "ply_to_spz",

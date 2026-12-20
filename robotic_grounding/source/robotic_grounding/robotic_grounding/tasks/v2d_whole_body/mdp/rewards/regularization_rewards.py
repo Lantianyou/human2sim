@@ -1,15 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 import torch
-
-# Import PyTorch Ignite MMD
-from ignite.metrics import MaximumMeanDiscrepancy
 from isaaclab.assets import Articulation
 from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.managers.manager_term_cfg import RewardTermCfg
-
-from robotic_grounding.tasks.v2d_whole_body.utils import MotionDataset
 
 
 class body_acc_l2(ManagerTermBase):  # noqa: N801
@@ -146,68 +141,3 @@ def body_ang_vel_l2(
 
     # Compute L2 penalty (sum of squared angular velocities)
     return torch.sum(torch.square(ang_vel), dim=-1)
-
-
-class mmd_similarity_reward(ManagerTermBase):  # noqa: N801
-    """Reward for encouraging natural robot pose distributions using Maximum Mean Discrepancy."""
-
-    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv) -> None:
-        """Initialize the MMD similarity reward."""
-        super().__init__(cfg, env)
-
-        # Extract parameters
-        asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg", SceneEntityCfg("robot"))
-        self.robot: Articulation = env.scene[asset_cfg.name]
-        dataset_path = cfg.params.get("dataset_path")
-        joint_order_file = cfg.params.get("joint_order_file", None)
-        self.variance = cfg.params.get(
-            "variance", 10.0
-        )  # Higher variance for better discrimination
-        self.reward_scale = cfg.params.get("reward_scale", 1.0)
-        self.device = env.device
-
-        if dataset_path is None:
-            raise ValueError("dataset_path must be provided for mmd_similarity_reward")
-
-        # Load motion dataset
-        self.motion_dataset = MotionDataset(
-            dataset_path=dataset_path,
-            robot=self.robot,
-            joint_order_file=joint_order_file,
-            device=env.device,
-        )
-        self.expert_joint_indices = self.motion_dataset.get_joint_indices_for_robot()
-
-    def __call__(
-        self,
-        env: ManagerBasedRLEnv,
-        dataset_path: str,
-        joint_order_file: str | None = None,
-        variance: float = 1.0,
-        asset_cfg: SceneEntityCfg | None = None,
-    ) -> torch.Tensor:
-        """Compute the MMD-based motion distribution similarity reward."""
-        if asset_cfg is None:
-            asset_cfg = SceneEntityCfg("robot")
-        # Get current robot joint positions (all environments)
-        robot_joint_pos = self.robot.data.joint_pos.torch
-        agent_batch = robot_joint_pos[:, self.expert_joint_indices]
-        num_envs = agent_batch.shape[0]
-
-        # Sample num_envs expert poses directly from dataset
-        expert_sample = self.motion_dataset.sample(num_envs)
-
-        # Compute MMD between agent batch and expert sample
-        mmd_metric = MaximumMeanDiscrepancy(var=self.variance, device=self.device)
-        mmd_metric.update((agent_batch, expert_sample))
-        mmd_value = mmd_metric.compute()
-
-        # Convert to tensor if float
-        if not isinstance(mmd_value, torch.Tensor):
-            mmd_value = torch.tensor(mmd_value, device=self.device)
-
-        # Convert MMD to reward
-        reward = torch.exp(-self.reward_scale * mmd_value)
-
-        # Return same reward for all environments
-        return reward.expand(num_envs)

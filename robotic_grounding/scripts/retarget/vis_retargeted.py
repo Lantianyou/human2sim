@@ -722,12 +722,8 @@ def main(args: argparse.Namespace) -> None:
 
     setup_kinematics = ROBOT_KINEMATICS_SETUP[args.robot]
     data_class = ROBOT_DATA_CLASSES[args.robot]
-    right_kinematics = setup_kinematics(
-        side="right", frame_tasks_converged_threshold=1e-6
-    )
-    left_kinematics = setup_kinematics(
-        side="left", frame_tasks_converged_threshold=1e-6
-    )
+    right_kinematics = setup_kinematics(side="right")
+    left_kinematics = setup_kinematics(side="left")
 
     for seq_idx, sequence_id in enumerate(sequence_ids):
         print(

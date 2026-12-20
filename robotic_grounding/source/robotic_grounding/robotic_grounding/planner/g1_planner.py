@@ -574,10 +574,6 @@ def main() -> None:
             model,
             T_save_local,
             fix_lower_body=args.fix_lower_body,
-            fix_root_pos=args.fix_root_pos,
-            fix_root_rot=args.fix_root_rot,
-            fix_root_z=args.fix_root_z,
-            fix_root_rp=args.fix_root_rp,
             fix_root_components=args.fix_root,
         )
         score = wrist_ee_error_from_qpos(full_qpos_local, ref_data_local, model)
@@ -647,10 +643,6 @@ def main() -> None:
             model,
             qpos_full.shape[0],
             fix_lower_body=args.fix_lower_body,
-            fix_root_pos=args.fix_root_pos,
-            fix_root_rot=args.fix_root_rot,
-            fix_root_z=args.fix_root_z,
-            fix_root_rp=args.fix_root_rp,
             fix_root_components=args.fix_root,
         )
 

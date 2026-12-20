@@ -101,19 +101,13 @@ class WandbVideoUploader:
 
                 video_name = os.path.basename(video_path)
 
-                # Extract env step from filename (legacy rl-video-step-4800.mp4 or Isaac Lab 3.0 clip_0001.mp4)
-                match = re.search(r"step-(\d+)", video_name)
-                if match:
-                    env_step = int(match.group(1))
-                    # Convert env step to training iteration
+                # Extract env step from Isaac Lab 3.0 filename (clip_0001.mp4)
+                clip_match = re.search(r"clip_(\d+)\.mp4$", video_name)
+                if clip_match and self.video_interval:
+                    env_step = int(clip_match.group(1)) * self.video_interval
                     training_iter = env_step // self.num_steps_per_env
                 else:
-                    clip_match = re.search(r"clip_(\d+)\.mp4$", video_name)
-                    if clip_match and self.video_interval:
-                        env_step = int(clip_match.group(1)) * self.video_interval
-                        training_iter = env_step // self.num_steps_per_env
-                    else:
-                        training_iter = None
+                    training_iter = None
 
                 # Rename to video_train_{training_iter}.mp4 convention
                 if training_iter is not None:

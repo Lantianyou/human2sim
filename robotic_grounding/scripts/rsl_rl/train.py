@@ -80,12 +80,6 @@ parser.add_argument(
     help="Automatically configured by Ray integration, otherwise None.",
 )
 parser.add_argument(
-    "--scene_config",
-    type=str,
-    default=None,
-    help="Path to the scene configuration file.",
-)
-parser.add_argument(
     "--egomatrix_rewards",
     action="store_true",
     help="Enable contact tracking and mechanical power costs for EgoMatrix Vega motions.",
@@ -213,7 +207,7 @@ def main(
 
     scene_config = None
     # Apply scene config: --motion_file (single) or --motion_dir (bank) takes
-    # priority, then --scene_config YAML, then the env_cfg default.
+    # priority, then the env_cfg default.
     if args_cli.motion_file is not None and args_cli.motion_dir is not None:
         raise ValueError("Pass only one of --motion_file / --motion_dir.")
     motion_files = None
@@ -229,12 +223,6 @@ def main(
             scene_config,
             use_primitive_urdfs=args_cli.use_primitive_urdfs,
             motion_files=motion_files,
-        )
-    elif args_cli.scene_config is not None:
-        env_cfg.scene_config_path = args_cli.scene_config
-        scene_config = SceneConfig.from_yaml(args_cli.scene_config)
-        apply_scene_config(
-            env_cfg, scene_config, use_primitive_urdfs=args_cli.use_primitive_urdfs
         )
 
     if args_cli.egomatrix_rewards:

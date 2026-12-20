@@ -201,21 +201,6 @@ class ReplayEnvCfg(SceneViewerEnvCfg):
 # =============================================================================
 
 
-def _get_spawn_root_z(env_cfg: ReplayEnvCfg) -> float:
-    """Read spawn root Z from the robot articulation cfg's initial state.
-
-    Falls back to 0.0 for dual-hand layouts (floating wrist, no world-frame root).
-    """
-    robot_cfg = getattr(env_cfg.scene, "robot", None)
-    if robot_cfg is not None:
-        init_state = getattr(robot_cfg, "init_state", None)
-        if init_state is not None:
-            pos = getattr(init_state, "pos", None)
-            if pos is not None and len(pos) >= 3:
-                return float(pos[2])
-    return 0.0
-
-
 class Trajectory:
     """Load replay trajectory tensors for single-robot or dual-hand layouts."""
 
@@ -223,7 +208,6 @@ class Trajectory:
         self,
         motion_file: str,
         device: torch.device,
-        spawn_root_z: float = 0.0,
         start_frame: int = 0,
         end_frame: int | None = None,
     ) -> None:
@@ -232,8 +216,6 @@ class Trajectory:
         Args:
             motion_file: Path to Parquet partition directory.
             device: Target torch device.
-            spawn_root_z: Initial root Z from the spawned robot cfg used to
-                calibrate the height offset so the robot stands on the ground.
             start_frame: First frame to keep (motion_v1 only).
             end_frame: One past the last frame to keep. None = full.
         """
@@ -272,20 +254,6 @@ class Trajectory:
             self.robot_joint_pos = torch.tensor(
                 replay.robot_joint_positions, dtype=torch.float32, device=device
             )
-
-            first_root_z = float(self.robot_root_pos[0, 2].item())
-            # Auto-detect legacy vs grounded retarget output:
-            # - Legacy data had root Z near 0 and needs a global lift.
-            # - New retargeted data is already world/ground-aligned and must
-            #   keep robot/object in the same frame (no replay-time offset).
-            legacy_root_z_threshold = 0.3
-            if first_root_z < legacy_root_z_threshold:
-                self.height_offset = spawn_root_z - first_root_z
-                self.robot_root_pos[:, 2] += self.height_offset
-                if self.object_root_pos.shape[0] > 0:
-                    self.object_root_pos[:, 2] += self.height_offset
-            else:
-                self.height_offset = 0.0
             return
 
         if isinstance(replay, DualHandTrajectory):
@@ -325,7 +293,6 @@ class Trajectory:
             self.left_finger_joints = torch.tensor(
                 replay.left_finger_joints, dtype=torch.float32, device=device
             )
-            self.height_offset = 0.0
             return
 
         raise ValueError(f"Unsupported replay trajectory type: {type(replay).__name__}")
@@ -588,11 +555,9 @@ def main() -> None:
     env.reset()
     device = env.device
 
-    spawn_root_z = _get_spawn_root_z(cfg)
     traj = Trajectory(
         args_cli.motion_file,
         device,
-        spawn_root_z=spawn_root_z,
         start_frame=args_cli.start_frame,
         end_frame=args_cli.end_frame,
     )
@@ -636,15 +601,6 @@ def main() -> None:
         start_frame=args_cli.start_frame,
         end_frame=args_cli.end_frame,
     )
-    if traj.height_offset != 0.0:
-        # Apply the same Z lift the replay loader used so markers sit on the
-        # actual kinematic wrists (legacy whole-body data only).
-        if contact_overlay.has_left and contact_overlay.left_wrist_pos is not None:
-            contact_overlay.left_wrist_pos = contact_overlay.left_wrist_pos.clone()
-            contact_overlay.left_wrist_pos[:, 2] += traj.height_offset
-        if contact_overlay.has_right and contact_overlay.right_wrist_pos is not None:
-            contact_overlay.right_wrist_pos = contact_overlay.right_wrist_pos.clone()
-            contact_overlay.right_wrist_pos[:, 2] += traj.height_offset
     left_contact_marker: VisualizationMarkers | None = None
     right_contact_marker: VisualizationMarkers | None = None
     if contact_overlay.has_left:

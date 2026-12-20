@@ -18,7 +18,6 @@ FLASH_CHORD_ROOT = ROBOTIC_ROOT / "flash_chord"
 VIRTUOSO_ROOT = ROBOTIC_ROOT / "virtuoso"
 FLASH_CHORD_RUNNER = FLASH_CHORD_ROOT / "docker" / "run.sh"
 WORKFLOW_RUNNER = ROBOTIC_ROOT / "workflow" / "run.sh"
-CANONICAL_TOOLS = ROBOTIC_ROOT / "groot_finetune" / "tools"
 CANONICAL_EVAL = ROBOTIC_ROOT / "groot_finetune" / "closed_loop" / "run_eval.sh"
 REPOSITORY_ASSETS_DIR = (
     ROBOTIC_ROOT / "source/robotic_grounding/robotic_grounding/assets"
@@ -102,7 +101,6 @@ _RECON_CORE_MODULES = frozenset(
         "v2d_depth_pro2",
         "v2d_geocalib",
         "v2d_sam3",
-        "v2d_sam2",
         "v2d_egomatrix",
         "v2d_task_library_loader",
     }
@@ -676,10 +674,6 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         "--point2pose_weights",
         "data/weights/point2pose",
         "--undistort",
-        "--hand_tracking",
-        "vidihand",
-        "--segmentation_backend",
-        "sam3",
         "--run_slam",
         "--run_gravity_alignment",
     ]
@@ -694,17 +688,13 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         stage_inputs.append(object_mesh)
         if bool(parameters.get("skip_object_scale_estimation", False)):
             argv.append("--skip_object_scale_estimation")
-    egomatrix = not parameters.get("run_gsplat_refinement", False)
-    if egomatrix:
-        for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
-            argv.extend((f"--{name}", str(parameters.get(name, default))))
-        for name in ("haco_npz", "haco_root"):
-            if parameters.get(name):
-                contact = config.input_path(name)
-                argv.extend((f"--{name}", contact))
-                stage_inputs.append(contact)
-    else:
-        argv.append("--run_gsplat_refinement")
+    for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
+        argv.extend((f"--{name}", str(parameters.get(name, default))))
+    for name in ("haco_npz", "haco_root"):
+        if parameters.get(name):
+            contact = config.input_path(name)
+            argv.extend((f"--{name}", contact))
+            stage_inputs.append(contact)
     run_static_scene = bool(parameters.get("run_static_scene", False))
     if run_static_scene:
         argv.append("--run_static_scene")
@@ -716,17 +706,14 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
             argv.append("--gw_use_pam")
         if bool(parameters.get("gw_difix_enhance", False)):
             argv.append("--gw_difix_enhance")
-    argv.append("--export_threejs_result")
     if bool(parameters.get("dev", False)):
         argv.append("--dev")
     stage_outputs = [
         bundle / "result.npz",
         bundle / "mesh.obj",
         bundle / "manifest.json",
-        bundle / "threejs_scene/index.html",
+        bundle / "contacts.npz",
     ]
-    if egomatrix:
-        stage_outputs.append(bundle / "contacts.npz")
     if run_static_scene:
         stage_outputs.extend(
             (
@@ -739,7 +726,7 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
     command = _command(
         argv,
         cwd=RECONSTRUCTION_ROOT,
-        label="reconstruct the egocentric video with " + ("EgoMatrix" if egomatrix else "2DGS"),
+        label="reconstruct the egocentric video with EgoMatrix",
         env=v2d_env,
         unset_env=v2d_unset,
     )
@@ -764,10 +751,9 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
 
 
 def _simfoundry_paths(config: E2EConfig) -> tuple[Path, Path, Path]:
-    sequence = config.workflow["sequence_id"]
     return (
         config.host_path("bundle") / "result.npz",
-        config.run_root / "vega_retarget_qa" / f"{sequence}_vega_sharpa_ik.npz",
+        config.run_root / "vega_retarget_qa" / "placement.json",
         config.run_root / "simfoundry" / "fixed_scene.npz",
     )
 
@@ -879,35 +865,26 @@ def _bundle_static_collision_mesh(config: E2EConfig) -> Path | None:
     """Resolve the active static collision mesh from manifest.json, never stale disk files."""
     bundle = config.host_path("bundle")
     manifest_path = bundle / "manifest.json"
-    if manifest_path.is_file():
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            manifest = {}
-        static_scene = manifest.get("static_scene")
-        if not isinstance(static_scene, dict):
-            return None
-        rel = static_scene.get("collision_mesh")
-        if not rel or not isinstance(rel, str):
-            return None
-        candidate = (bundle / rel).resolve()
-        return candidate if candidate.is_file() else None
-    # Legacy/minimal test bundles without manifest.json
-    fallback = bundle / "scene_collision_mesh.obj"
-    return fallback if fallback.is_file() else None
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    static_scene = manifest.get("static_scene")
+    if not isinstance(static_scene, dict):
+        return None
+    rel = static_scene.get("collision_mesh")
+    if not rel or not isinstance(rel, str):
+        return None
+    candidate = (bundle / rel).resolve()
+    return candidate if candidate.is_file() else None
 
 
 def _vega_placement_path(config: E2EConfig) -> Path | None:
-    """Return authoritative placement.json if present, else the legacy Vega IK .npz sidecar."""
-    qa_dir = config.run_root / "vega_retarget_qa"
-    placement_json = qa_dir / "placement.json"
-    if placement_json.is_file():
-        return placement_json
-    sequence = config.workflow["sequence_id"]
-    ik_npz = qa_dir / f"{sequence}_vega_sharpa_ik.npz"
-    if ik_npz.is_file():
-        return ik_npz
-    return None
+    """Return authoritative placement.json if present."""
+    placement_json = config.run_root / "vega_retarget_qa" / "placement.json"
+    return placement_json if placement_json.is_file() else None
 
 
 def _virtuoso_scene(config: E2EConfig) -> tuple[list[str], tuple[Path, ...]]:
@@ -936,38 +913,26 @@ def isaac_scene_usd_stage(config: E2EConfig) -> Stage | None:
     if not sf_active and static_mesh is None:
         return None
     bundle = config.host_path("bundle")
-    sequence = str(config.workflow["sequence_id"])
-    qa_dir = config.run_root / "vega_retarget_qa"
-    placement = qa_dir / "placement.json"
-    ik_npz = qa_dir / f"{sequence}_vega_sharpa_ik.npz"
+    placement = config.run_root / "vega_retarget_qa" / "placement.json"
     simfoundry_npz = config.run_root / "simfoundry" / "fixed_scene.npz"
     out_usd = config.run_root / "isaac_scene.usd"
     export_code = (
-        "from pathlib import Path; "
-        "import importlib; "
-        "mod = None\n"
-        "for name in ('v2d_dataset.usd_export', 'v2d.dataset.usd_export'):\n"
-        "    try:\n"
-        "        mod = importlib.import_module(name)\n"
-        "        break\n"
-        "    except ModuleNotFoundError:\n"
-        "        pass\n"
-        "if mod is None or not hasattr(mod, 'export_isaac_usd'):\n"
+        "from pathlib import Path\n"
+        "try:\n"
+        "    from v2d_dataset.usd_export import export_isaac_usd\n"
+        "except ModuleNotFoundError:\n"
         "    print('[skip] isaac_scene.usd export (optional v2d_dataset.usd_export not installed)')\n"
         "else:\n"
-        "    import inspect\n"
         f"    bundle_dir = Path({str(bundle)!r})\n"
         f"    out_path = Path({str(out_usd)!r})\n"
         f"    pl = Path({str(placement)!r})\n"
-        f"    if not pl.is_file(): pl = Path({str(ik_npz)!r})\n"
         f"    sf = Path({str(simfoundry_npz)!r}) if {sf_active!r} else None\n"
-        "    fn = mod.export_isaac_usd\n"
-        "    sig = inspect.signature(fn)\n"
-        "    kwargs = {}\n"
-        "    for k, v in (('placement_path', pl if pl.is_file() else None), ('simfoundry_scene', sf)):\n"
-        "        if v is not None and (k in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):\n"
-        "            kwargs[k] = v\n"
-        "    fn(bundle_dir, out_path, **kwargs)\n"
+        "    export_isaac_usd(\n"
+        "        bundle_dir,\n"
+        "        out_path,\n"
+        "        placement_path=pl if pl.is_file() else None,\n"
+        "        simfoundry_npz=sf,\n"
+        "    )\n"
         "    print(f'Wrote Isaac scene USD: {out_path}')\n"
     )
     python_exe: str | Path = (
@@ -1064,9 +1029,8 @@ def inspect_stages(config: E2EConfig) -> list[Stage]:
                 bundle / "result.npz",
                 bundle / "mesh.obj",
                 bundle / "manifest.json",
-                bundle / "threejs_scene/index.html",
             ),
-            description="verify the reconstruction bundle before manual Three.js review",
+            description="verify the reconstruction bundle before Spark Viewer review",
             needs=("reconstruct", "reconstruction.import"),
             resources={"cpu": 2, "gpu": 0, "memory": "4Gi"},
             runtime_profile="host",

@@ -24,7 +24,7 @@ from v2d.egomatrix.lib.contacts import (
 from v2d.egomatrix.lib.geometry import Mano, Surface, array, rotation
 from v2d.egomatrix.lib.observations import anchor
 from v2d.egomatrix.lib.run import load_haco, reconstruct
-from v2d.pipelines.export_result_threejs_scene import _mano_forward_camera
+from v2d.common.mano import _mano_forward_camera
 
 
 def toy_model(root):
@@ -214,28 +214,6 @@ def test_reconstruct_and_export(tmp_path, monkeypatch):
             inward @ transform[:3, :3], -info["right_normal_object"][t, ids], atol=1e-6
         )
 
-    from v2d.pipelines import export_result_threejs_scene as exporter
-
-    monkeypatch.setattr(exporter, "_write_three_vendor_assets", lambda _: None)
-    viewer = exporter.export_scene(
-        root / "result",
-        root / "viewer",
-        root / "frames",
-        None,
-        None,
-        None,
-        6,
-        4,
-        256,
-        2.0,
-        500,
-        root,
-    )
-    assert viewer["meta"]["contact_source"] == "haco"
-    np.testing.assert_allclose(
-        viewer["frames"][t]["hands"]["right"]["contact_targets"], points, atol=1e-6
-    )
-
 
 def test_malformed_haco_is_not_silently_replaced(tmp_path):
     path = tmp_path / "haco.npz"
@@ -341,9 +319,6 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
         for key in ("scene_obj_path", "collision_mesh_path"):
             shutil.copy2(tmp_path / "box.obj", kwargs[key])
 
-    from v2d.pipelines import export_result_threejs_scene as exporter
-
-    monkeypatch.setattr(exporter, "_write_three_vendor_assets", lambda _: None)
     monkeypatch.setattr(upstream, "run_gaussian_wrapping_scene", fake_scene)
     monkeypatch.setattr(upstream, "run_video_to_slam", fake_slam)
     monkeypatch.setattr(upstream, "run_point2pose", fake_tracker)
@@ -367,7 +342,6 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
             ),
             "--run_slam",
             "--run_static_scene",
-            "--export_threejs_result",
             "--run_gravity_alignment",
             "--mano_weights",
             str(tmp_path),
@@ -390,7 +364,6 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
     assert meta["gravity_alignment"]["target"] == "z_up"
     assert (bundle / "contacts.npz").is_file()
     assert (bundle / "scene_collision_mesh.obj").is_file()
-    assert "contact_targets" in (bundle / "threejs_scene/scene_data.js").read_text()
     with np.load(bundle / "result.npz") as data:
         np.testing.assert_allclose(
             data["camera_to_world_transform"] @ data["object_to_camera_transform"],
@@ -511,3 +484,43 @@ def test_no_hand_depth_overlap_rejected(tmp_path):
         path.unlink()
     with pytest.raises(ValueError, match="overlap"):
         anchor(tmp_path, tmp_path / "egomatrix", model)
+
+
+def test_surface_nearest_reuses_fwn_and_decimates_dense_meshes(tmp_path):
+    # Closed sharp-edged box: cached AABB + FastWindingNumberBVH preserves exact sign near edges.
+    box = trimesh.creation.box(extents=[0.2, 0.2, 0.2])
+    surf = Surface(box.vertices, box.faces)
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.1001, 0.1001, 0.0],
+            [0.0999, 0.0999, 0.0],
+            [-0.2, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    sd1, _, _, _ = surf.nearest(pts)
+    bvh_first = surf._fwn_bvh
+    sd2, _, _, _ = surf.nearest(pts)
+    assert bvh_first is not None and surf._fwn_bvh is bvh_first
+    np.testing.assert_allclose(sd1, [-0.1, np.hypot(0.0001, 0.0001), -0.0001, 0.1], atol=1e-6)
+    np.testing.assert_allclose(sd2, sd1, atol=1e-12)
+
+    # Open planar patch: falls back to pseudonormal signed distance (positive above, negative below).
+    open_v = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype=np.float64)
+    open_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    open_surf = Surface(open_v, open_f)
+    open_sd, _, _, _ = open_surf.nearest(np.array([[0.5, 0.5, 0.2], [0.5, 0.5, -0.2]]))
+    assert open_surf._fwn_bvh is None
+    np.testing.assert_allclose(open_sd, [0.2, -0.2], atol=1e-6)
+
+    # Dense sphere decimated via Surface.from_obj preserves signed distance to sub-mm accuracy.
+    dense = trimesh.creation.icosphere(subdivisions=5, radius=0.1)
+    assert len(dense.faces) > 2000
+    obj_path = tmp_path / "dense_sphere.obj"
+    dense.export(obj_path)
+    dec_surf = Surface.from_obj(obj_path, max_faces=2000)
+    assert len(dec_surf.f) <= 2000
+    probe = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0], [0.05, 0.0, 0.0]], dtype=np.float64)
+    dec_sd, _, _, _ = dec_surf.nearest(probe)
+    np.testing.assert_allclose(dec_sd, [-0.1, 0.05, -0.05], atol=1e-3)

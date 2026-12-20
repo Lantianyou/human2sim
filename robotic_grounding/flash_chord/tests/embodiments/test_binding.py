@@ -160,7 +160,7 @@ def test_semantic_fk_is_independent_of_palm_mount_collapse_choice():
         collapsed_wrist_shapes = {
             shape_id
             for shape_id, body_id in enumerate(collapsed_builder.shape_body)
-            if body_id == collapsed_topology.wrist_body_id
+            if body_id == collapsed_topology.palm_frame.body_id
         }
         assert collapsed_wrist_shapes.intersection(collapsed_topology.contact_shape_ids)
         assert collapsed_wrist_shapes - set(collapsed_topology.collision_shape_ids)

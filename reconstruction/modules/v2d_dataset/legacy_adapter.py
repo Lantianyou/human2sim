@@ -1,28 +1,23 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Bidirectional adapter between legacy ``result/`` bundles and Scene Dataset v2 (``.h2s``)."""
+"""Adapter converting legacy ``result/`` bundles to Scene Dataset v2 (``.h2s``)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import pickle
-import shutil
-from typing import Any
 import warnings
 
 import numpy as np
 import trimesh
 
 from v2d_dataset.env_lighting import extract_env_lighting_from_file
-from v2d_dataset.reader import SceneDatasetReader
 from v2d_dataset.schema import (
-    STATUS_TO_TRACKING_MODE,
     TRACKING_MODE_TO_STATUS,
     CameraModel,
     TrackingStatus,
 )
-from v2d_dataset.spz_codec import spz_to_ply
 from v2d_dataset.writer import SceneDatasetWriter
 
 
@@ -299,158 +294,3 @@ def legacy_bundle_to_h2s(
             writer.add_raw_asset("source_video", source_video_path, dest_name="source_video.mp4")
 
         return writer.commit()
-
-
-def h2s_to_legacy_bundle(
-    h2s_dir: str | Path,
-    output_dir: str | Path,
-    *,
-    object_id: str | None = None,
-) -> Path:
-    """Export a Scene Dataset v2 (``.h2s``) back to a legacy ``result/`` bundle."""
-    reader = SceneDatasetReader(h2s_dir)
-    out_root = Path(output_dir).expanduser().resolve()
-    out_root.mkdir(parents=True, exist_ok=True)
-
-    c2w, cam_valid = reader.load_camera_track()
-    n_frames = len(c2w)
-    w2c = np.linalg.inv(c2w)
-
-    obj_asset = (
-        next((o for o in reader.manifest.objects if o.object_id == object_id), None)
-        if object_id
-        else (reader.manifest.objects[0] if reader.manifest.objects else None)
-    )
-    if obj_asset is not None:
-        obj_track = reader.load_object_track(obj_asset.object_id)
-        o2w = obj_track["poses_world"]
-        obj_valid = obj_track["valid"]
-        obj_status = obj_track["status_enum"]
-    else:
-        o2w = np.tile(np.eye(4, dtype=np.float64), (n_frames, 1, 1))
-        obj_valid = np.zeros((n_frames,), dtype=bool)
-        obj_status = np.full((n_frames,), int(TrackingStatus.MISSING), dtype=np.int8)
-
-    o2c = np.einsum("nij,njk->nik", w2c, o2w)
-    cam = reader.manifest.camera
-    arrays: dict[str, np.ndarray] = {
-        "camera_to_world_transform": c2w.astype(np.float32),
-        "camera_is_valid": cam_valid.astype(bool),
-        "camera_intrinsics": np.array([cam.fx, cam.fy, cam.cx, cam.cy], dtype=np.float32),
-        "object_to_camera_transform": o2c.astype(np.float32),
-        "object_to_world_transform": o2w.astype(np.float32),
-        "object_scale": np.float32(1.0),
-        "object_is_valid": obj_valid.astype(bool),
-        "fps": np.float32(reader.manifest.fps),
-        "frame_timestamps_sec": reader.load_timestamps().astype(np.float64),
-    }
-
-    for side in ("left", "right"):
-        prefix = f"hand_{side}_"
-        if f"hand_{side}" in reader.manifest.tracks:
-            ht = reader.load_hand_track(side)
-            h_w2w = ht["wrist_to_world"]
-            h_w2c = np.einsum("nij,njk->nik", w2c, h_w2w)
-            arrays[prefix + "betas"] = ht["betas"].astype(np.float32)
-            arrays[prefix + "wrist_orient_in_camera"] = ht["wrist_orient_cam"].astype(np.float32)
-            arrays[prefix + "wrist_trans_in_camera"] = ht["wrist_trans_cam"].astype(np.float32)
-            arrays[prefix + "wrist_to_camera_transform"] = h_w2c.astype(np.float32)
-            arrays[prefix + "wrist_to_world_transform"] = h_w2w.astype(np.float32)
-            arrays[prefix + "finger_pose"] = ht["finger_pose"].astype(np.float32)
-            arrays[prefix + "scale"] = ht["scale"].astype(np.float32)
-            arrays[prefix + "is_valid"] = ht["valid"].astype(bool)
-        else:
-            arrays[prefix + "betas"] = np.zeros((10,), dtype=np.float32)
-            arrays[prefix + "wrist_orient_in_camera"] = np.zeros((n_frames, 3), dtype=np.float32)
-            arrays[prefix + "wrist_trans_in_camera"] = np.zeros((n_frames, 3), dtype=np.float32)
-            arrays[prefix + "wrist_to_camera_transform"] = np.tile(np.eye(4, dtype=np.float32), (n_frames, 1, 1))
-            arrays[prefix + "wrist_to_world_transform"] = np.tile(np.eye(4, dtype=np.float32), (n_frames, 1, 1))
-            arrays[prefix + "finger_pose"] = np.zeros((n_frames, 15, 3), dtype=np.float32)
-            arrays[prefix + "scale"] = np.ones((n_frames,), dtype=np.float32)
-            arrays[prefix + "is_valid"] = np.zeros((n_frames,), dtype=bool)
-
-    mesh_manifest: dict[str, Any] = {"mesh": "mesh.obj", "materials": [], "textures": []}
-    if obj_asset is not None:
-        if obj_asset.visual_obj:
-            src_obj = reader.resolve(obj_asset.visual_obj)
-            if src_obj and src_obj.is_file():
-                shutil.copy2(src_obj, out_root / "mesh.obj")
-        elif obj_asset.visual_glb:
-            src_glb = reader.resolve(obj_asset.visual_glb)
-            if src_glb and src_glb.is_file():
-                trimesh.load(str(src_glb), force="mesh").export(str(out_root / "mesh.obj"))
-        if obj_asset.visual_glb:
-            src_glb = reader.resolve(obj_asset.visual_glb)
-            if src_glb and src_glb.is_file():
-                shutil.copy2(src_glb, out_root / "mesh.glb")
-                mesh_manifest["glb"] = "mesh.glb"
-        if obj_asset.gaussians_spz or obj_asset.gaussians_ply:
-            dst = out_root / "object_gaussians.ply"
-            if obj_asset.gaussians_spz:
-                spz_to_ply(reader.resolve(obj_asset.gaussians_spz), dst)
-            else:
-                shutil.copy2(reader.resolve(obj_asset.gaussians_ply), dst)
-            mesh_manifest["gaussians_ply"] = dst.name
-
-    static_manifest: dict[str, Any] | None = None
-    st = reader.manifest.static_scene
-    if any([st.gaussians_spz, st.gaussians_ply, st.visual_mesh, st.collision_mesh]):
-        static_manifest = {
-            "method": st.method,
-            "coordinate_frame": "world",
-            "gravity_aligned": st.gravity_aligned,
-        }
-        if st.gaussians_spz:
-            spz_to_ply(reader.resolve(st.gaussians_spz), out_root / "scene_gaussians.ply")
-            static_manifest["gaussians_ply"] = "scene_gaussians.ply"
-        elif st.gaussians_ply:
-            shutil.copy2(reader.resolve(st.gaussians_ply), out_root / "scene_gaussians.ply")
-            static_manifest["gaussians_ply"] = "scene_gaussians.ply"
-        if st.visual_mesh:
-            src_vis = reader.resolve(st.visual_mesh)
-            if src_vis and src_vis.is_file():
-                if src_vis.suffix.lower() in {".ply", ".obj"}:
-                    dst_name = f"scene_mesh{src_vis.suffix.lower()}"
-                    shutil.copy2(src_vis, out_root / dst_name)
-                    key = "mesh_obj" if src_vis.suffix.lower() == ".obj" else "mesh_ply"
-                    static_manifest[key] = dst_name
-                else:
-                    trimesh.load(str(src_vis), force="mesh").export(str(out_root / "scene_mesh.obj"))
-                    static_manifest["mesh_obj"] = "scene_mesh.obj"
-        if st.collision_mesh:
-            src_coll = reader.resolve(st.collision_mesh)
-            if src_coll and src_coll.is_file():
-                if src_coll.suffix.lower() == ".obj":
-                    shutil.copy2(src_coll, out_root / "scene_collision_mesh.obj")
-                else:
-                    trimesh.load(str(src_coll), force="mesh").export(
-                        str(out_root / "scene_collision_mesh.obj")
-                    )
-                static_manifest["collision_mesh"] = "scene_collision_mesh.obj"
-
-    result_npz = out_root / "result.npz"
-    np.savez(result_npz, **arrays)
-
-    tracking_modes = [
-        STATUS_TO_TRACKING_MODE.get(TrackingStatus(int(s)), "missing") for s in obj_status
-    ]
-    manifest: dict[str, Any] = {
-        "schema_version": 1,
-        "n_frames": n_frames,
-        "fps": reader.manifest.fps,
-        "result_npz": "result.npz",
-        "camera_pose_convention": "camera_to_world",
-        "mesh": mesh_manifest,
-        "sources": {
-            "converted_from_h2s": str(reader.root),
-            "object_tracking": {"mode": tracking_modes},
-        },
-        "keys": sorted(arrays.keys()),
-    }
-    if static_manifest is not None:
-        manifest["static_scene"] = static_manifest
-    if reader.manifest.gravity_alignment is not None:
-        manifest["gravity_alignment"] = reader.manifest.gravity_alignment
-
-    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return out_root

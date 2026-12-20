@@ -53,12 +53,6 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument(
     "--video_length", type=int, default=350, help="Video length in steps."
 )
-parser.add_argument(
-    "--scene_config",
-    type=str,
-    default=None,
-    help="Path to scene configuration YAML file.",
-)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
@@ -433,18 +427,6 @@ def main() -> None:
         G1SonicEEEnvCfg() if args_cli.use_latent_hand_policy_action else G1SonicEnvCfg()
     )
     cfg.scene.num_envs = args_cli.num_envs
-
-    # Override scene config if provided
-    if args_cli.scene_config is not None:
-        from robotic_grounding.tasks.scene_utils import (  # noqa: PLC0415
-            SceneConfig,
-            apply_scene_config,
-        )
-
-        cfg.scene_config_path = args_cli.scene_config
-        scene_config = SceneConfig.from_yaml(args_cli.scene_config)
-        apply_scene_config(cfg, scene_config)
-        MOTION_FILE = scene_config.motion_file
 
     # Set motion file for tracking command (required)
     cfg.commands.motion.motion_file = MOTION_FILE

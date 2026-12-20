@@ -382,8 +382,7 @@ class OsmoExportCLITests(unittest.TestCase):
 
         # Prepare a valid precomputed reconstruction bundle and import it.
         self.source = self.root / "bundle_src"
-        (self.source / "threejs_scene").mkdir(parents=True)
-        (self.source / "threejs_scene/index.html").write_text("<html></html>")
+        self.source.mkdir(parents=True)
         (self.source / "mesh.obj").write_text(
             "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
         )

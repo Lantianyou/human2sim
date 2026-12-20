@@ -70,7 +70,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"  {side} has {info.get(side + '_contact_frames', 0)} contact frames, "
                         f"{info.get(side + '_target_frames', 0)} with stable targets"
                     )
-    print(f"Three.js scene: {(bundle / 'threejs_scene/index.html')}")
+    h2s_bundle = bundle.with_suffix(".h2s")
+    if (h2s_bundle / "dataset.json").is_file():
+        print(f"H2S dataset: {h2s_bundle}")
     return 0
 
 

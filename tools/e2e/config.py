@@ -32,7 +32,6 @@ RECONSTRUCTION_BUNDLE_FILES = (
     Path("result.npz"),
     Path("mesh.obj"),
     Path("manifest.json"),
-    Path("threejs_scene/index.html"),
 )
 
 
@@ -116,11 +115,9 @@ def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
 def _default_container_name(
     image_version: str,
     gpu: int,
-    run_root: Path | None = None,
+    run_root: Path,
 ) -> str:
     base = f"robotic-grounding-{image_version}-gpu{gpu}"
-    if run_root is None:
-        return base
     suffix = hashlib.sha256(str(run_root.resolve()).encode("utf-8")).hexdigest()[:8]
     return f"{base}-{suffix}"
 

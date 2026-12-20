@@ -32,9 +32,6 @@ DEFAULT_PARTITION_COLS = ["sequence_id", "robot_name"]
 
 def setup_sharpa_kinematics(
     side: Literal["right", "left"],
-    frequency: float = 200.0,
-    max_iter: int = 100,
-    frame_tasks_converged_threshold: float = 1e-6,
 ) -> HandKinematics:
     """Create EMR-backed :class:`SharpaHandKinematics` for the Sharpa Wave hand."""
     robot_asset_path = str(SHARPA_WAVE_XMLS_DIR / f"{side}_sharpawave.xml")
@@ -42,10 +39,6 @@ def setup_sharpa_kinematics(
         side=side,
         robot_asset_path=robot_asset_path,
         source_model="mano",
-        use_relative_frames=False,
-        max_iter=max_iter,
-        frequency=frequency,
-        frame_tasks_converged_threshold=frame_tasks_converged_threshold,
     )
 
 
@@ -53,7 +46,6 @@ def setup_dex3_kinematics(
     side: Literal["right", "left"],
     frequency: float = 100.0,
     max_iter: int = 100,
-    frame_tasks_converged_threshold: float = 1e-6,
 ) -> HandKinematics:
     """Create frax-backed :class:`Dex3HandKinematics` for the Dex3 hand."""
     robot_asset_path = str(G1_URDF_DIR / f"dex3_{side}.urdf")
@@ -63,10 +55,8 @@ def setup_dex3_kinematics(
         robot_asset_path=robot_asset_path,
         package_dirs=package_dirs,
         source_model="mano",
-        use_relative_frames=False,
         max_iter=max_iter,
         frequency=frequency,
-        frame_tasks_converged_threshold=frame_tasks_converged_threshold,
     )
 
 

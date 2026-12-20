@@ -52,12 +52,6 @@ parser.add_argument(
     "--seed", type=int, default=None, help="Seed used for the environment"
 )
 parser.add_argument(
-    "--scene_config",
-    type=str,
-    default=None,
-    help="Path to the scene configuration file.",
-)
-parser.add_argument(
     "--motion_file", type=str, default=None, help="Motion file to load."
 )
 parser.add_argument(
@@ -325,18 +319,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg):
                 if args_cli.camera_height is not None:
                     _cam_cfg.height = args_cli.camera_height
 
-    # Apply scene config: motion_file (Hydra override) > --scene_config YAML > env default.
+    # Apply scene config: motion_file (Hydra override) > env default.
     env_cfg.motion_file = args_cli.motion_file
     scene_config = None
     if getattr(env_cfg, "motion_file", None) is not None:
         scene_config = SceneConfig.from_motion_file(env_cfg.motion_file)
-        apply_scene_config(
-            env_cfg, scene_config, use_primitive_urdfs=args_cli.use_primitive_urdfs
-        )
-        autoframe_viewer(env_cfg, scene_config.motion_file)
-    elif args_cli.scene_config is not None:
-        env_cfg.scene_config_path = args_cli.scene_config
-        scene_config = SceneConfig.from_yaml(args_cli.scene_config)
         apply_scene_config(
             env_cfg, scene_config, use_primitive_urdfs=args_cli.use_primitive_urdfs
         )

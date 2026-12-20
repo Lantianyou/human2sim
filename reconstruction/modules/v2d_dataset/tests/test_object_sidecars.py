@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation
 import trimesh
 
 from v2d.common.result_bundle import write_result_bundle
-from v2d_dataset import GaussianCloud, h2s_to_legacy_bundle, legacy_bundle_to_h2s
+from v2d_dataset import GaussianCloud, legacy_bundle_to_h2s
 from v2d_dataset.spz_codec import read_gaussian_ply, read_spz, write_gaussian_ply
 
 
@@ -61,14 +61,11 @@ def test_tracked_sidecars_round_trip(tmp_path, binary, scale):
     assert (pack / info["visual_glb"]).read_bytes() == (result / "mesh.glb").read_bytes()
     packed = read_spz(pack / info["gaussians_spz"])
     np.testing.assert_allclose(packed.positions, splat.positions, atol=1 / 4096)
-    restored = tmp_path / "restored"
-    h2s_to_legacy_bundle(pack, restored)
-    manifest = json.loads((restored / "manifest.json").read_text())
-    assert (restored / manifest["mesh"]["gaussians_ply"]).is_file()
     # Old manifests used a top-level path. A stale nested entry must not hide it.
+    manifest = json.loads((result / "manifest.json").read_text())
     manifest["object_gaussians"] = manifest["mesh"]["gaussians_ply"]
     manifest["mesh"]["gaussians_ply"] = "missing.ply"
-    (restored / "manifest.json").write_text(json.dumps(manifest))
+    (result / "manifest.json").write_text(json.dumps(manifest))
     repack = tmp_path / "repack.h2s"
-    legacy_bundle_to_h2s(restored, repack, prefer_parquet=False)
+    legacy_bundle_to_h2s(result, repack, prefer_parquet=False)
     assert (repack / info["gaussians_spz"]).is_file()

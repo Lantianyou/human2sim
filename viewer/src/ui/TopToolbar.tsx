@@ -71,11 +71,7 @@ export function TopToolbar({ onImportDirectory, onResetSample }: TopToolbarProps
           </span>
           {dataset && (
             <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-              {dataset.sourceKind === 'dataset-v2'
-                ? 'v2 .h2s'
-                : dataset.sourceKind === 'legacy-bundle'
-                  ? 'legacy'
-                  : 'sample'}
+              {dataset.sourceKind === 'dataset-v2' ? 'v2 .h2s' : 'sample'}
             </span>
           )}
         </div>

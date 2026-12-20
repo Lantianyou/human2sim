@@ -200,19 +200,6 @@ DUAL_HAND_PER_SIDE_FIELDS: tuple[str, ...] = (
 )
 
 
-# Backwards-compatible alias. New code should consult the per-kind tuples
-# above. This union is the conservative super-set used only by callers that
-# do not yet know the file's `motion_kind`.
-REQUIRED_TRAINING_FIELDS: tuple[str, ...] = tuple(
-    dict.fromkeys(
-        COMMON_REQUIRED_FIELDS
-        + SINGLE_ROBOT_REQUIRED_FIELDS
-        + DUAL_HAND_REQUIRED_FIELDS
-        + OBJECT_REFERENCE_REQUIRED_FIELDS
-    )
-)
-
-
 def resolve_motion_kind(source: Any) -> str:
     """Return the explicit `motion_kind` from a `MotionData` or pyarrow row dict.
 
@@ -384,11 +371,6 @@ class MotionData:
     ik_error_per_frame: Any = None
     ik_num_iterations: Any = None
     frame_task_errors: Any = None
-
-    # ---- Consumer contract ------------------------------------------------
-    # Kept so the training loader preserves the legacy `file_joint_names`
-    # semantic (alias of `robot_joint_names` for joint reordering).
-    file_joint_names: list[str] | None = None
 
     # ------------------------------------------------------------------
     # Time-axis subsetting

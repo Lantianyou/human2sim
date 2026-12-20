@@ -1,15 +1,14 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vite-plus/test';
 import {
   buildPinholeProjectionMatrix,
   opencvCamToWorldToThreeMatrix,
   Z_UP_TO_Y_UP,
 } from '../cameraMath';
 import { loadDatasetV2FromFileMap } from '../DatasetLoader';
-import type { VirtualFileMap } from '../LegacyBundleAdapter';
+import type { VirtualFileMap } from '../../types/dataset';
 import { parseNpy } from '../npyParser';
 import { PlaybackController } from '../PlaybackController';
-import { parseSplatPly } from '../plyParser';
 import { buildProceduralSampleScene } from '../ProceduralSampleScene';
 import { disposeObject3D, ResourceManager } from '../ResourceManager';
 import { encodeSpzV2, parseSpz } from '../spzParser';
@@ -57,7 +56,7 @@ describe('cameraMath', () => {
   });
 });
 
-describe('spzParser & plyParser', () => {
+describe('spzParser', () => {
   it('round-trips Gaussian splats through Niantic SPZ v2 binary gzip format', async () => {
     const sample = await buildProceduralSampleScene();
     const orig = sample.staticSplats!;
@@ -83,37 +82,6 @@ describe('spzParser & plyParser', () => {
     for (let i = 0; i < subCount; i++) {
       expect(Math.abs(decoded.opacities[i] - subset.opacities[i])).toBeLessThan(0.04);
     }
-  });
-
-  it('parses standard ASCII 3DGS PLY splats', () => {
-    const plyText = [
-      'ply',
-      'format ascii 1.0',
-      'element vertex 2',
-      'property float x',
-      'property float y',
-      'property float z',
-      'property float f_dc_0',
-      'property float f_dc_1',
-      'property float f_dc_2',
-      'property float opacity',
-      'property float scale_0',
-      'property float scale_1',
-      'property float scale_2',
-      'property float rot_0',
-      'property float rot_1',
-      'property float rot_2',
-      'property float rot_3',
-      'end_header',
-      '0.1 0.2 0.3 0.5 0.0 -0.5 2.0 -4.0 -4.0 -4.0 1.0 0.0 0.0 0.0',
-      '-0.1 0.0 0.4 0.0 0.5 0.0 0.0 -3.5 -3.5 -3.5 1.0 0.0 0.0 0.0',
-      '',
-    ].join('\n');
-    const bytes = new TextEncoder().encode(plyText);
-    const parsed = parseSplatPly(bytes);
-    expect(parsed.count).toBe(2);
-    expect(parsed.positions[0]).toBeCloseTo(0.1, 4);
-    expect(parsed.opacities[0]).toBeGreaterThan(0.8);
   });
 });
 

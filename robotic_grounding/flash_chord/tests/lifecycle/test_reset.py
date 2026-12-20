@@ -48,7 +48,7 @@ def test_reset_places_wrists_and_objects_at_reference():
     # each wrist body (hand_C_MC) snaps to the reference wrist position
     for hand in scene.layout.hands:
         ref_pos = ref.wrist_pos_w(hand.side)[0]
-        np.testing.assert_allclose(body_q[hand.wrist_body_id][:3], ref_pos, atol=2e-3)
+        np.testing.assert_allclose(body_q[hand.palm_frame.body_id][:3], ref_pos, atol=2e-3)
 
     # objects snap to their reference frame-0 positions
     obj_pos = ref.object_body_pos_w()[0]
@@ -134,7 +134,7 @@ def test_vega_reset_uses_bound_named_joint_and_semantic_frame_trajectories():
             atol=2.0e-6,
         )
         np.testing.assert_allclose(
-            body_q[list(hand_layout.fingertip_body_ids), :3],
+            body_q[[frame.body_id for frame in hand_layout.dp_frames], :3],
             hand_reference.dp_pos_w[frame],
             atol=2.0e-6,
         )

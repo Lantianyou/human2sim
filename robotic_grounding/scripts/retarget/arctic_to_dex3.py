@@ -112,12 +112,8 @@ def main(args: argparse.Namespace) -> None:
     if args.save:
         args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    right_dex3_kinematics = setup_dex3_kinematics(
-        side="right", frame_tasks_converged_threshold=1e-6
-    )
-    left_dex3_kinematics = setup_dex3_kinematics(
-        side="left", frame_tasks_converged_threshold=1e-6
-    )
+    right_dex3_kinematics = setup_dex3_kinematics(side="right")
+    left_dex3_kinematics = setup_dex3_kinematics(side="left")
 
     sequence_ids = list_sequence_ids(str(args.input_dir))
     sequence_ids = filter_sequence_ids(sequence_ids, args)
@@ -251,7 +247,7 @@ def main(args: argparse.Namespace) -> None:
                 right_dex3_kinematics.robot_frame_names.values()
             )
             d["right_robot_frame_task_names"] = list(
-                right_dex3_kinematics.frame_tasks.keys()
+                right_dex3_kinematics.target_to_source.keys()
             )
             d["left_robot_finger_joint_names"] = list(
                 left_dex3_kinematics.robot_finger_joint_names.values()
@@ -260,7 +256,7 @@ def main(args: argparse.Namespace) -> None:
                 left_dex3_kinematics.robot_frame_names.values()
             )
             d["left_robot_frame_task_names"] = list(
-                left_dex3_kinematics.frame_tasks.keys()
+                left_dex3_kinematics.target_to_source.keys()
             )
             d["robot_right_wrist_position"] = robot_right_wrist_position
             d["robot_right_wrist_wxyz"] = robot_right_wrist_wxyz

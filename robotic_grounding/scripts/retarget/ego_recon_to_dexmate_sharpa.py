@@ -41,13 +41,9 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 RG_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RG_SOURCE = RG_ROOT / "source" / "robotic_grounding"
-MANO_LIB_DIR = (
-    REPO_ROOT / "reconstruction" / "modules" / "v2d_task_library_loader" / "lib"
-)
 IK_SCRIPT = _SCRIPT_DIR / "mano_to_dexmate_sharpa.py"
 
 sys.path.insert(0, str(RG_SOURCE))
-sys.path.insert(0, str(MANO_LIB_DIR))
 sys.path.insert(0, str(_SCRIPT_DIR))
 
 import contact_labels  # noqa: E402  (sibling module in scripts/retarget)
@@ -356,86 +352,6 @@ def load_bundle(
     return data
 
 
-def correct_left_hand_params(
-    orient_cam: np.ndarray, finger_pose: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Mirror-correct WiLoR left-hand params stored in right-hand parameter space.
-
-    WiLoR/HaMeR store LEFT-hand MANO params in RIGHT-hand space; manotorch's native
-    left layer expects native-left params, so negate the y,z axis-angle components of
-    the global orient and every one of the 15 finger joints (ego_recon_loader pattern).
-    """
-    orient = orient_cam.copy()
-    orient[:, 1:] *= -1.0
-    fingers = finger_pose.copy()
-    fingers[:, :, 1:] *= -1.0
-    return orient, fingers
-
-
-def mano_camera_fk(
-    mano: Any,
-    side: str,
-    betas: np.ndarray,
-    orient_cam: np.ndarray,
-    finger_pose: np.ndarray,
-    device: Any,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Run MANO FK in the camera frame with zero translation.
-
-    Returns:
-        Tuple of joints (T, 21, 3) and joints_wxyz (T, 21, 4) in MANO_JOINTS_ORDER.
-    """
-    import torch  # noqa: PLC0415
-
-    num_frames = orient_cam.shape[0]
-    result = mano.forward(
-        side=side,
-        betas=torch.from_numpy(betas).float().to(device),
-        global_orient=torch.from_numpy(orient_cam).float().to(device),
-        transl=torch.zeros((num_frames, 3), dtype=torch.float32, device=device),
-        finger_pose=torch.from_numpy(finger_pose.reshape(num_frames, 45))
-        .float()
-        .to(device),
-    )
-    joints = result["joints"].detach().cpu().numpy().astype(np.float64)
-    joints_wxyz = result["joints_wxyz"].detach().cpu().numpy().astype(np.float64)
-    if joints.shape != (num_frames, NUM_MANO_JOINTS, 3):
-        raise ValueError(f"Unexpected MANO joints shape {joints.shape}")
-    return joints, joints_wxyz
-
-
-def hand_world_tracks(
-    joints_cam: np.ndarray,
-    joints_wxyz_cam: np.ndarray,
-    camera_to_world: np.ndarray,
-    wrist_to_world: np.ndarray,
-    scene_scale: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Compose scaled world hand tracks from camera-frame MANO FK.
-
-    The stored wrist transform translation is the MANO ``transl`` anchor (WiLoR
-    ``cam_t``), NOT the wrist joint position: with ``center_idx=None`` the camera-frame
-    FK at ``transl=0`` keeps the rest-root offset J0 in ``joints_cam``, and the
-    authoritative ``ego_recon_loader`` FK gate enforces
-    ``joints_world = R_c2w @ joints_cam + t_stored``. That composition is used here
-    with only the stored world translation multiplied by ``scene_scale``; the hand
-    geometry (finger articulation AND the metric J0 offset carried by ``joints_cam``)
-    deliberately stays metric. Rotations are recomposed from the (mirror-corrected)
-    camera-frame orientations: R_w = R_c2w @ R_cam.
-
-    Returns:
-        Tuple of joint positions (T, 21, 3) and rotation matrices (T, 21, 3, 3).
-    """
-    rotation_c2w = camera_to_world[:, :3, :3]
-    anchor_w = scene_scale * wrist_to_world[:, :3, 3]
-    joints_w = (
-        np.einsum("tij,tkj->tki", rotation_c2w, joints_cam) + anchor_w[:, None, :]
-    )
-    rotations_cam = wxyz_to_matrices(joints_wxyz_cam)
-    rotations_w = np.einsum("tij,tkjl->tkil", rotation_c2w, rotations_cam)
-    return joints_w, rotations_w
-
-
 def reconcile_loaded_world_tracks(
     joints_by_side: dict[str, np.ndarray],
     object_position_loaded: np.ndarray,
@@ -443,12 +359,12 @@ def reconcile_loaded_world_tracks(
     data: dict[str, np.ndarray],
     scene_scale: float,
 ) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
-    """Restore the direct-route scale contract after loader world re-posing.
+    """Restore the scale contract after loader world re-posing.
 
     The loader is invoked with ``--no_ground_align`` and therefore may translate the
     whole scene to center the object, but it must not rotate it. Remove that common
     translation, preserve metric MANO geometry, and scale only the reconstructed world
-    anchors exactly as :func:`hand_world_tracks` does in the legacy direct route.
+    anchors.
 
     Rigid-offset and rotation consistency are validated only on frames where both
     ``object_is_valid`` and ``camera_is_valid`` are True so interpolated gap-filled
@@ -1003,14 +919,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--loaded_dir",
         type=Path,
         default=None,
-        help="Loader-produced ManoSharpaData root. When set, use its world-space "
-        "MANO joints/orientations and keep MANO FK inside the loader image.",
-    )
-    parser.add_argument(
-        "--mano_model_dir",
-        type=Path,
-        default=None,
-        help="Legacy direct-FK fallback; requires manotorch in the current environment.",
+        help="Loader-produced ManoSharpaData root containing world-space "
+        "MANO joints/orientations.",
     )
     parser.add_argument("--sequence_id", default="tissue_box_simple")
     parser.add_argument("--object_name", default="tissue_box_simple")
@@ -1170,93 +1080,59 @@ def main(argv: list[str] | None = None) -> int:
     loaded_object_rotation_w: np.ndarray | None = None
     joints_w: dict[str, np.ndarray] = {}
     rotations_w: dict[str, np.ndarray] = {}
-    if args.loaded_dir is not None:
-        from robotic_grounding.retarget.data_logger import (  # noqa: PLC0415
-            ManoSharpaData,
-        )
+    if args.loaded_dir is None:
+        raise ValueError("--loaded_dir is required")
 
-        loaded_data = ManoSharpaData.from_parquet(
-            str(args.loaded_dir), filters=[("sequence_id", "=", args.sequence_id)]
-        )
-        loaded_slice = slice(args.frame_start, args.frame_start + num_frames)
-        loaded_joints: dict[str, np.ndarray] = {}
-        for side in ("left", "right"):
-            joints = np.asarray(
-                getattr(loaded_data, f"mano_{side}_joints"), dtype=np.float64
-            )[loaded_slice]
-            joints_wxyz = np.asarray(
-                getattr(loaded_data, f"mano_{side}_joints_wxyz"), dtype=np.float64
-            )[loaded_slice]
-            if joints.shape != (num_frames, NUM_MANO_JOINTS, 3):
-                raise ValueError(
-                    f"Loaded {side} MANO joints have shape {joints.shape}; expected "
-                    f"({num_frames}, {NUM_MANO_JOINTS}, 3)"
-                )
-            loaded_joints[side] = joints
-            rotations_w[side] = (
-                Rotation.from_quat(joints_wxyz.reshape(-1, 4), scalar_first=True)
-                .as_matrix()
-                .reshape(num_frames, NUM_MANO_JOINTS, 3, 3)
-            )
-        body_positions = np.asarray(loaded_data.object_body_position, dtype=np.float64)[
-            loaded_slice
-        ]
-        body_wxyz = np.asarray(loaded_data.object_body_wxyz, dtype=np.float64)[
-            loaded_slice
-        ]
-        if body_positions.shape[1] != 1 or body_wxyz.shape[1] != 1:
-            raise ValueError("Vega ego reconstruction expects exactly one object body")
-        loaded_object_rotation = Rotation.from_quat(
-            body_wxyz[:, 0], scalar_first=True
-        ).as_matrix()
-        (
-            joints_w,
-            loaded_object_position_w,
-            loaded_object_rotation_w,
-        ) = reconcile_loaded_world_tracks(
-            loaded_joints,
-            body_positions[:, 0],
-            loaded_object_rotation,
-            data,
-            scene_scale,
-        )
-        print(f"using loader-produced MANO world tracks from {args.loaded_dir}")
-    else:
-        if args.mano_model_dir is None:
-            raise ValueError("pass --loaded_dir or --mano_model_dir")
-        # Legacy direct MANO FK in camera frame (left params mirror-corrected first).
-        import torch  # noqa: PLC0415
-        from read_mano import MANO  # noqa: PLC0415
+    from robotic_grounding.retarget.data_logger import (  # noqa: PLC0415
+        ManoSharpaData,
+    )
 
-        device = torch.device(args.device)
-        mano = MANO(
-            mano_assets_root=str(args.mano_model_dir),
-            gender="neutral",
-            device=device,
-            flat_hand_mean=True,
-            center_idx=None,
-        )
-        left_orient, left_fingers = correct_left_hand_params(
-            data["left_orient_cam"], data["left_finger_pose"]
-        )
-        orient_by_side = {"left": left_orient, "right": data["right_orient_cam"]}
-        fingers_by_side = {"left": left_fingers, "right": data["right_finger_pose"]}
-        for side in ("left", "right"):
-            joints_cam, joints_wxyz_cam = mano_camera_fk(
-                mano,
-                side,
-                data[f"{side}_betas"],
-                orient_by_side[side],
-                fingers_by_side[side],
-                device,
+    loaded_data = ManoSharpaData.from_parquet(
+        str(args.loaded_dir), filters=[("sequence_id", "=", args.sequence_id)]
+    )
+    loaded_slice = slice(args.frame_start, args.frame_start + num_frames)
+    loaded_joints: dict[str, np.ndarray] = {}
+    for side in ("left", "right"):
+        joints = np.asarray(
+            getattr(loaded_data, f"mano_{side}_joints"), dtype=np.float64
+        )[loaded_slice]
+        joints_wxyz = np.asarray(
+            getattr(loaded_data, f"mano_{side}_joints_wxyz"), dtype=np.float64
+        )[loaded_slice]
+        if joints.shape != (num_frames, NUM_MANO_JOINTS, 3):
+            raise ValueError(
+                f"Loaded {side} MANO joints have shape {joints.shape}; expected "
+                f"({num_frames}, {NUM_MANO_JOINTS}, 3)"
             )
-            joints_w[side], rotations_w[side] = hand_world_tracks(
-                joints_cam,
-                joints_wxyz_cam,
-                data["camera_to_world"],
-                data[f"{side}_wrist_to_world"],
-                scene_scale,
-            )
+        loaded_joints[side] = joints
+        rotations_w[side] = (
+            Rotation.from_quat(joints_wxyz.reshape(-1, 4), scalar_first=True)
+            .as_matrix()
+            .reshape(num_frames, NUM_MANO_JOINTS, 3, 3)
+        )
+    body_positions = np.asarray(loaded_data.object_body_position, dtype=np.float64)[
+        loaded_slice
+    ]
+    body_wxyz = np.asarray(loaded_data.object_body_wxyz, dtype=np.float64)[
+        loaded_slice
+    ]
+    if body_positions.shape[1] != 1 or body_wxyz.shape[1] != 1:
+        raise ValueError("Vega ego reconstruction expects exactly one object body")
+    loaded_object_rotation = Rotation.from_quat(
+        body_wxyz[:, 0], scalar_first=True
+    ).as_matrix()
+    (
+        joints_w,
+        loaded_object_position_w,
+        loaded_object_rotation_w,
+    ) = reconcile_loaded_world_tracks(
+        loaded_joints,
+        body_positions[:, 0],
+        loaded_object_rotation,
+        data,
+        scene_scale,
+    )
+    print(f"using loader-produced MANO world tracks from {args.loaded_dir}")
 
     # --- Object world poses (orthonormalized rotation, scaled translation) ---
     # The bundle's object 3x3 blocks may embed a uniform scale that SVD

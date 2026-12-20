@@ -1,6 +1,5 @@
 export type StudioMode = 'replay' | 'inspect' | 'compare';
 export type CameraPreset = 'orbit' | 'egocam' | 'follow';
-export type RendererBackend = 'spark-webgl2';
 export type CompareLayout = 'split' | 'side-by-side' | 'onion';
 export type CompareSource =
   | 'video'
@@ -81,27 +80,28 @@ export interface QualityMetricsSummary {
   gravityAligned: boolean;
 }
 
+export interface VirtualFileMap {
+  /** Keys are lower-cased relative POSIX paths, e.g. "dataset.json", "tracks/camera.parquet" */
+  getBytes: (relativePath: string) => Promise<Uint8Array | null>;
+  getText: (relativePath: string) => Promise<string | null>;
+  createBlobUrl: (relativePath: string, mime?: string) => Promise<string | null>;
+  listPaths: () => string[];
+}
+
 export interface DatasetV2Manifest {
   schema_version: string | number;
-  scene_id?: string;
   dataset_id?: string;
   name?: string;
   description?: string;
   fps: number;
   num_frames: number;
-  world_up?: 'y' | 'z' | 'y_up' | 'z_up';
-  camera?:
-    | {
-        intrinsics: CameraIntrinsics;
-        pose_convention?: 'camera_to_world' | 'world_to_camera';
-        coord_convention?: 'opencv' | 'opengl';
-      }
-    | (CameraIntrinsics & {
-        distortion_model?: string;
-        distortion_params?: number[];
-        pose_convention?: 'camera_to_world' | 'world_to_camera';
-        coord_convention?: 'opencv' | 'opengl';
-      });
+  world_up?: 'y_up' | 'z_up';
+  camera?: CameraIntrinsics & {
+    distortion_model?: string;
+    distortion_params?: number[];
+    pose_convention?: 'camera_to_world' | 'world_to_camera';
+    coord_convention?: 'opencv' | 'opengl';
+  };
   static_scene?: {
     gaussians_spz?: string | null;
     gaussians_ply?: string | null;
@@ -126,20 +126,6 @@ export interface DatasetV2Manifest {
   rollouts?: Record<string, string | null | undefined>;
   raw?: {
     source_video?: string | null;
-  };
-  assets?: {
-    static_gaussians?: string;
-    visual_mesh?: string;
-    collision_mesh?: string;
-    object_mesh?: string;
-    object_gaussians?: string;
-    source_video?: string;
-    env_lighting?: string;
-    trajectories?: string;
-    contacts?: string;
-    metrics?: string;
-    depth_points?: string;
-    rollouts?: Array<{ id: string; name: string; path: string }>;
   };
   quality?: Partial<QualityMetricsSummary>;
   metadata?: Record<string, unknown> & {
@@ -252,7 +238,7 @@ export interface TrajectoryBuffers {
 export interface LoadedSceneDataset {
   id: string;
   name: string;
-  sourceKind: 'dataset-v2' | 'legacy-bundle' | 'procedural-sample';
+  sourceKind: 'dataset-v2' | 'procedural-sample';
   worldUp: 'y' | 'z';
   intrinsics: CameraIntrinsics;
   lighting: EnvLightingConfig;
@@ -267,7 +253,6 @@ export interface LoadedSceneDataset {
   /** Object URLs (revoked on scene disposal) */
   objectMeshUrl?: string;
   objectMeshFormat?: 'glb' | 'obj';
-  objectMtlUrl?: string;
   visualMeshUrl?: string;
   visualMeshFormat?: 'glb' | 'obj' | 'ply';
   collisionMeshUrl?: string;

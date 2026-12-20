@@ -2,12 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { studioPlayback } from '../engine/PlaybackController';
 import { disposeObject3D } from '../engine/ResourceManager';
 import { useUIStore } from '../state/uiStore';
-import type { LoadedSceneDataset } from '../types/dataset';
+import { TRACKING_STATUS, type LoadedSceneDataset } from '../types/dataset';
 import { SparkSplatObject } from './SparkSplatLayer';
 
 interface DynamicObjectNodeProps {
@@ -192,16 +191,6 @@ export function DynamicObjectNode({
         return gltf.scene;
       }
       const objLoader = new OBJLoader();
-      if (dataset.objectMtlUrl) {
-        try {
-          const mtlLoader = new MTLLoader();
-          const mtl = await mtlLoader.loadAsync(dataset.objectMtlUrl);
-          mtl.preload();
-          objLoader.setMaterials(mtl);
-        } catch {
-          // Proceed with default PBR material
-        }
-      }
       const loadedObj = await objLoader.loadAsync(dataset.objectMeshUrl!);
       loadedObj.traverse((c) => {
         if ((c as THREE.Mesh).isMesh) {
@@ -236,13 +225,14 @@ export function DynamicObjectNode({
       cancelled = true;
       if (obj) disposeObject3D(obj);
     };
-  }, [dataset.objectMeshUrl, dataset.objectMeshFormat, dataset.objectMtlUrl]);
+  }, [dataset.objectMeshUrl, dataset.objectMeshFormat]);
 
   useFrame(() => {
     const group = groupRef.current;
     if (!group) return;
     const ok = studioPlayback.sampleObjectMatrix(tmpMat.current);
-    group.visible = visible && ok;
+    const status = studioPlayback.getObjectStatusCode();
+    group.visible = visible && ok && status !== TRACKING_STATUS.MISSING;
     if (group.visible) {
       group.matrix.copy(tmpMat.current);
       group.matrixWorldNeedsUpdate = true;

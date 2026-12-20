@@ -1294,52 +1294,6 @@ for a in G1_CYLINDER_MODEL_12_DEX_WAIST_CFG.actuators.values():
         elif n in e and n in s and s[n]:
             G1_MODEL_12_DEX_WAIST_ACTION_SCALE[n] = 0.25 * e[n] / s[n]
 
-MUJOCO_JOINT_ORDER = [
-    "left_hip_pitch_joint",
-    "left_hip_roll_joint",
-    "left_hip_yaw_joint",
-    "left_knee_joint",
-    "left_ankle_pitch_joint",
-    "left_ankle_roll_joint",
-    "right_hip_pitch_joint",
-    "right_hip_roll_joint",
-    "right_hip_yaw_joint",
-    "right_knee_joint",
-    "right_ankle_pitch_joint",
-    "right_ankle_roll_joint",
-    "waist_yaw_joint",
-    "waist_roll_joint",
-    "waist_pitch_joint",
-    "left_shoulder_pitch_joint",
-    "left_shoulder_roll_joint",
-    "left_shoulder_yaw_joint",
-    "left_elbow_joint",
-    "left_wrist_roll_joint",
-    "left_wrist_pitch_joint",
-    "left_wrist_yaw_joint",
-    "left_hand_thumb_0_joint",
-    "left_hand_thumb_1_joint",
-    "left_hand_thumb_2_joint",
-    "left_hand_middle_0_joint",
-    "left_hand_middle_1_joint",
-    "left_hand_index_0_joint",
-    "left_hand_index_1_joint",
-    "right_shoulder_pitch_joint",
-    "right_shoulder_roll_joint",
-    "right_shoulder_yaw_joint",
-    "right_elbow_joint",
-    "right_wrist_roll_joint",
-    "right_wrist_pitch_joint",
-    "right_wrist_yaw_joint",
-    "right_hand_thumb_0_joint",
-    "right_hand_thumb_1_joint",
-    "right_hand_thumb_2_joint",
-    "right_hand_middle_0_joint",
-    "right_hand_middle_1_joint",
-    "right_hand_index_0_joint",
-    "right_hand_index_1_joint",
-]
-
 # G1 hand joints
 G1_HAND_JOINT_NAMES = [
     "left_hand_thumb_0_joint",
@@ -1368,21 +1322,4 @@ G1_DEX_CONTACT_BODIES = [
     ".*_hand_middle_1_link",
     ".*_hand_index_0_link",
     ".*_hand_index_1_link",
-]
-
-# Dex 3 order
-DEX3_PARQUET_JOINT_ORDER = [
-    "base_x_joint",
-    "base_y_joint",
-    "base_z_joint",
-    "base_roll_joint",
-    "base_pitch_joint",
-    "base_yaw_joint",
-    "left_hand_thumb_0_joint",
-    "left_hand_thumb_1_joint",
-    "left_hand_thumb_2_joint",
-    "left_hand_middle_0_joint",
-    "left_hand_middle_1_joint",
-    "left_hand_index_0_joint",
-    "left_hand_index_1_joint",
 ]

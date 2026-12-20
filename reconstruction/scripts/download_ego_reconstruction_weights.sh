@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Download model weights required by run_ego_reconstruction.py
-# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + Point2Pose + ViPE4D + GeoCalib + gsplat).
+# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + Point2Pose + ViPE4D + GeoCalib).
 #
 # Run from reconstruction/ or repo root after building containers (Docker) or
 # provisioning uv environments (V2D_RUNTIME=uv).
@@ -31,10 +31,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --mode=*)
       MODE="${1#--mode=}"
-      shift
-      ;;
-    --accept-nvidia-model-eula)
-      echo "Ignoring obsolete model EULA flag for backwards compatibility." >&2
       shift
       ;;
     *)
@@ -73,7 +69,6 @@ run_vidihand() {
 run_postprocess() {
   "$PYTHON_BIN" -m v2d.vipe4d.docker.run_download_weights --output_dir data/weights/vipe4d
   "$PYTHON_BIN" -m v2d.geocalib.docker.run_download_weights --output_dir data/weights/geocalib
-  "$PYTHON_BIN" -m v2d.gsplat_refinement.docker.run_download_weights --weights_path data/weights/gsplat_refinement
 }
 
 run_common_core

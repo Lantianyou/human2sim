@@ -99,12 +99,37 @@ def close_wrist(faces):
     return np.vstack((faces, cap))
 
 
+_DEFAULT_QUERY_MAX_FACES = 20_000
+
+
+def _decimate_surface_mesh(vertices, faces, max_faces):
+    """Simplify overly dense meshes (e.g. 500k+ face GenIA outputs) for fast geometry queries."""
+    v = np.ascontiguousarray(vertices, dtype=np.float64)
+    f = np.ascontiguousarray(faces, dtype=np.int64)
+    if max_faces is None or len(f) <= int(max_faces):
+        return v, f
+    decimate_fn = getattr(igl, "decimate", None)
+    if decimate_fn is None:
+        return v, f
+    try:
+        res = decimate_fn(v, f, int(max_faces))
+        if isinstance(res, tuple) and len(res) >= 2:
+            v_dec = np.ascontiguousarray(res[0], dtype=np.float64)
+            f_dec = np.ascontiguousarray(res[1], dtype=np.int64)
+            if len(f_dec) > 0 and len(f_dec) < len(f) and np.isfinite(v_dec).all():
+                return v_dec, f_dec
+    except Exception:
+        pass
+    return v, f
+
+
 class Surface:
     """Reusable exact closest-triangle and all-hit acceleration structure."""
 
-    def __init__(self, vertices, faces):
-        self.v = np.ascontiguousarray(vertices, dtype=np.float64)
-        self.f = np.ascontiguousarray(faces, dtype=np.int64)
+    def __init__(self, vertices, faces, max_faces=None):
+        v, f = _decimate_surface_mesh(vertices, faces, max_faces=max_faces)
+        self.v = v
+        self.f = f
         if not len(self.f) or not np.isfinite(self.v).all():
             raise ValueError("Expected a nonempty finite triangle mesh")
         tri = self.v[self.f]
@@ -116,6 +141,35 @@ class Surface:
         self._ray_tree = None
         self._v_ray = None
         self._ray_scale = 1.0
+        self._fwn_bvh = None
+        self._fwn_checked = False
+
+    def _ensure_fwn_bvh(self):
+        """Lazily build and cache a FastWindingNumberBVH for closed / nearly-closed solids."""
+        if self._fwn_checked:
+            return self._fwn_bvh
+        self._fwn_checked = True
+        bvh_cls = getattr(igl, "FastWindingNumberBVH", None)
+        if bvh_cls is None:
+            return None
+        boundary_fn = getattr(igl, "boundary_facets", None)
+        if boundary_fn is not None:
+            try:
+                bf = boundary_fn(self.f)
+                if isinstance(bf, tuple):
+                    bf = bf[0]
+                if len(bf) > 0 and len(bf) >= 0.1 * len(self.f):
+                    # Open sheet (e.g., planar patch): winding number is not a valid inside/outside test.
+                    return None
+            except Exception:
+                pass
+        try:
+            bvh = bvh_cls()
+            bvh.init(self.v, self.f)
+            self._fwn_bvh = bvh
+        except Exception:
+            self._fwn_bvh = None
+        return self._fwn_bvh
 
     def _ensure_ray_tree(self):
         if self._ray_tree is None:
@@ -150,14 +204,14 @@ class Surface:
         return faces, z, uv
 
     @classmethod
-    def from_obj(cls, path):
+    def from_obj(cls, path, max_faces=_DEFAULT_QUERY_MAX_FACES):
         mesh = trimesh.load(path, force="mesh", skip_materials=True, process=True)
         mesh.update_faces(mesh.nondegenerate_faces())
         # Only use signed volume to flip orientation on watertight meshes;
         # open surfaces have origin-dependent signed volume and could invert outward normals.
         if not mesh.is_winding_consistent or (mesh.is_watertight and mesh.volume < 0):
             mesh.fix_normals()
-        return cls(mesh.vertices, mesh.faces)
+        return cls(mesh.vertices, mesh.faces, max_faces=max_faces)
 
     def samples(self, count=1024):
         # Fixed area-stratified samples, independent of UV seams / tessellation.
@@ -171,19 +225,29 @@ class Surface:
         if not np.isfinite(p).all():
             raise FloatingPointError("Invalid surface query coordinates")
         shape = points.shape[:-1]
-        # Prefer exact angle-weighted pseudonormal signed distance (libigl) so
-        # exterior points near sharp convex/concave edges never flip sign.
+
+        # Fast path: reuse cached AABB + cached FastWindingNumberBVH (avoids
+        # rebuilding the AABB tree inside igl.signed_distance on every call).
+        fwn_bvh = self._ensure_fwn_bvh()
+        if fwn_bvh is not None:
+            dsq, face, xyz = self.tree.squared_distance(self.v, self.f, p)
+            n = self.n[face]
+            w = np.asarray(fwn_bvh.winding_number(p), dtype=np.float64).reshape(-1)
+            sign = np.where(w > 0.5, -1.0, 1.0)
+            return (
+                (np.sqrt(dsq) * sign).reshape(shape),
+                xyz.reshape(points.shape),
+                n.reshape(points.shape),
+                face.reshape(shape),
+            )
+
+        # Open meshes or libigl builds without FastWindingNumberBVH: prefer exact
+        # angle-weighted pseudonormal signed distance on modest meshes.
         signed_distance_fn = getattr(igl, "signed_distance", None)
-        if signed_distance_fn is not None:
+        if signed_distance_fn is not None and len(self.f) <= 4096:
             try:
-                sd_type = getattr(
-                    igl,
-                    "SIGNED_DISTANCE_TYPE_PSEUDONORMAL",
-                    0,
-                )
-                sd, face, xyz, n_pseudo = signed_distance_fn(
-                    p, self.v, self.f, return_normals=True, sign_type=sd_type
-                )
+                sd_type = getattr(igl, "SIGNED_DISTANCE_TYPE_PSEUDONORMAL", 0)
+                sd, face, xyz, _ = signed_distance_fn(p, self.v, self.f, sd_type)
                 n_out = self.n[face]
                 return (
                     np.asarray(sd, dtype=np.float64).reshape(shape),
@@ -191,35 +255,12 @@ class Surface:
                     np.asarray(n_out, dtype=np.float64).reshape(points.shape),
                     np.asarray(face, dtype=np.int64).reshape(shape),
                 )
-            except TypeError:
-                try:
-                    sd, face, xyz, _ = signed_distance_fn(p, self.v, self.f)
-                    n_out = self.n[face]
-                    return (
-                        np.asarray(sd, dtype=np.float64).reshape(shape),
-                        np.asarray(xyz, dtype=np.float64).reshape(points.shape),
-                        np.asarray(n_out, dtype=np.float64).reshape(points.shape),
-                        np.asarray(face, dtype=np.int64).reshape(shape),
-                    )
-                except Exception:
-                    pass
             except Exception:
                 pass
 
         dsq, face, xyz = self.tree.squared_distance(self.v, self.f, p)
         n = self.n[face]
-        # Fallback: use libigl fast_winding_number if available for robust sign.
-        fwn = getattr(igl, "fast_winding_number_for_meshes", None) or getattr(
-            igl, "fast_winding_number", None
-        )
-        if fwn is not None:
-            try:
-                w = np.asarray(fwn(self.v, self.f, p), dtype=np.float64).reshape(-1)
-                sign = np.where(w > 0.5, -1.0, 1.0)
-            except Exception:
-                sign = np.where(((p - xyz) * n).sum(-1) < 0, -1.0, 1.0)
-        else:
-            sign = np.where(((p - xyz) * n).sum(-1) < 0, -1.0, 1.0)
+        sign = np.where(((p - xyz) * n).sum(-1) < 0, -1.0, 1.0)
         return (
             (np.sqrt(dsq) * sign).reshape(shape),
             xyz.reshape(points.shape),

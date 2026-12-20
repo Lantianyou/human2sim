@@ -102,26 +102,6 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--fix_root_pos",
-        action="store_true",
-        help="Legacy alias for '--fix_root x y z'.",
-    )
-    parser.add_argument(
-        "--fix_root_z",
-        action="store_true",
-        help="Legacy alias for '--fix_root z'.",
-    )
-    parser.add_argument(
-        "--fix_root_rot",
-        action="store_true",
-        help="Legacy alias for '--fix_root roll pitch yaw'.",
-    )
-    parser.add_argument(
-        "--fix_root_rp",
-        action="store_true",
-        help="Legacy alias for '--fix_root roll pitch'.",
-    )
-    parser.add_argument(
         "--no_smooth_qpos",
         action="store_true",
         help="Disable post-inference qpos smoothing (global Hamming + boundary blend).",

@@ -5,7 +5,7 @@
 Runs the modernized monocular egocentric reconstruction stack:
 AnyCalib -> Depth Pro 2-L -> ViDiHand2 -> SAM 3.1 -> MANO scale -> ViPE4D ->
 GenIA -> Point2Pose -> EgoMatrix refinement -> optional Gaussian Wrapping
-static scene reconstruction -> GeoCalib gravity alignment -> Three.js scene export.
+static scene reconstruction -> GeoCalib gravity alignment -> .h2s dataset export.
 
 Run from ``reconstruction/``.
 """
@@ -13,7 +13,6 @@ Run from ``reconstruction/``.
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import os
 import shutil
@@ -27,47 +26,6 @@ _STATIC_SCENE_ASSETS = (
     "scene_gaussians.ply",
     "scene_collision_mesh.obj",
 )
-
-GSPLAT_DEFAULTS = {
-    "epochs": 10,
-    "batch_size": 4,
-    "train_resolution_scale": 0.5,
-    "lr_gaussians": 1e-3,
-    "lr_object_pose": 1e-3,
-    "lr_object_scale": 1e-3,
-    "lr_hand_pose": 1e-3,
-    "lr_hand_articulation": 1e-3,
-    "lr_hand_shape": 1e-3,
-    "lr_hand_scale": 1e-3,
-    "lr_camera_pose": 1e-3,
-    "init_opacity_obj": 0.5,
-    "init_opacity_hand": 0.5,
-    "init_opacity_bg": 0.5,
-    "init_gaussian_scale_factor": 1.0,
-    "w_perceptual": 1.0,
-    "w_hand_object_penetration": 0.0,
-    "hand_object_penetration_margin": 0.003,
-    "object_sdf_resolution": 96,
-    "hand_object_penetration_max_verts": 256,
-    "perceptual_resize": 224,
-    "lr_schedule": "cosine",
-    "lr_cosine_min_factor": 0.1,
-    "w_smooth_object_rot": 0.0,
-    "w_smooth_object_trans": 0.0,
-    "w_smooth_hand_rot": 0.0,
-    "w_smooth_hand_articulation": 0.0,
-    "w_smooth_hand_trans": 0.0,
-    "w_smooth_camera_rot": 100.0,
-    "w_smooth_camera_trans": 100.0,
-    "w_vertex_smoothness": 100.0,
-    "vertex_smoothness_scale": 0.01,
-    "vertex_smoothness_max_vertices": 1024,
-    "w_mask": 1.0,
-    "w_relative_depth": 1.0,
-    "render_every": 25,
-    "w_smooth_hand_object_relative_rot": 0.0,
-    "w_smooth_hand_object_relative_trans": 0.0,
-}
 
 
 def _import_run_ego_wilor() -> Callable[..., None]:
@@ -106,26 +64,6 @@ def _import_geocalib() -> Callable[..., None]:
     )
 
     return run_video_to_calibration
-
-
-def _import_threejs_exporter() -> Callable[..., dict]:
-    try:
-        from v2d.pipelines.export_result_threejs_scene import (  # noqa: PLC0415
-            export_scene,
-        )
-    except ModuleNotFoundError as exc:  # Direct execution before editable install.
-        if exc.name not in {
-            "v2d",
-            "v2d.pipelines",
-            "v2d.pipelines.export_result_threejs_scene",
-        }:
-            raise
-        from export_result_threejs_scene import export_scene  # noqa: PLC0415
-    return export_scene
-
-
-def _has_files(directory: Path) -> bool:
-    return directory.is_dir() and any(directory.iterdir())
 
 
 def _step(label: str, done: bool) -> bool:
@@ -184,7 +122,6 @@ def _bundle_current(
     *,
     require_static_scene: bool = False,
 ) -> bool:
-    """A previously exported GS bundle cannot satisfy an EgoMatrix run."""
     if not ((dst / "result.npz").is_file() and (src / "result.npz").is_file()):
         return False
     if (src / "result.npz").stat().st_mtime_ns > (dst / "result.npz").stat().st_mtime_ns:
@@ -297,42 +234,23 @@ def _finalize_result_bundle(args: argparse.Namespace, base_result_dir: Path) -> 
     return final_result_dir
 
 
-def _default_threejs_mano_assets_root(args: argparse.Namespace) -> Path:
-    if args.threejs_mano_assets_root is not None:
-        return Path(args.threejs_mano_assets_root)
-    if args.mano_weights:
-        return Path(args.mano_weights)
-    # Match the shared model locations used by the ViDiHand pipeline.
-    root = Path(args.vidihand_weights)
-    for candidate in (
-        root,
-        root.parent / "hand",
-        root.parent / "hamer/_DATA/data",
-        root.parent / "wilor/pretrained_models",
-    ):
+def _resolve_mano_assets_root(args: argparse.Namespace) -> Path:
+    mano_weights = getattr(args, "mano_weights", None)
+    if mano_weights:
+        return Path(mano_weights)
+    root = Path(getattr(args, "vidihand_weights", "data/weights/vidihand"))
+    for candidate in (root, root.parent / "hand"):
         if (candidate / "models/MANO_RIGHT.pkl").is_file():
             return candidate
     return root
 
 
-def _threejs_scene_done(output_dir: Path) -> bool:
-    required = ("index.html", "scene_data.js", "three.module.js", "OrbitControls.js")
-    return all(
-        (output_dir / name).exists() and (output_dir / name).stat().st_size > 0
-        for name in required
-    )
-
-
-def _import_h2s_exporter() -> Callable[..., object] | None:
-    for mod_name in ("v2d_dataset.legacy_adapter", "v2d.dataset.legacy_adapter"):
-        try:
-            mod = __import__(mod_name, fromlist=["legacy_bundle_to_h2s"])
-            fn = getattr(mod, "legacy_bundle_to_h2s", None)
-            if callable(fn):
-                return fn
-        except ModuleNotFoundError:
-            continue
-    return None
+def _import_h2s_exporter() -> Callable[..., Path] | None:
+    try:
+        from v2d_dataset.legacy_adapter import legacy_bundle_to_h2s  # noqa: PLC0415
+    except ModuleNotFoundError:
+        return None
+    return legacy_bundle_to_h2s
 
 
 def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | None:
@@ -345,7 +263,7 @@ def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | No
     h2s_dir = result_dir.with_name(f"{result_dir.name}.h2s")
     dataset_json = h2s_dir / "dataset.json"
     result_npz = result_dir / "result.npz"
-    mano_root = _default_threejs_mano_assets_root(args)
+    mano_root = _resolve_mano_assets_root(args)
     inputs = [
         result_npz, result_dir / "manifest.json", result_dir / "mesh.glb",
         result_dir / "object_gaussians.ply", result_dir / "scene_gaussians.ply",
@@ -362,63 +280,13 @@ def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | No
         except (OSError, ValueError):
             pass
     if not _step(f"Export {h2s_dir.name}/", current):
-        sig = inspect.signature(exporter)
-        accepts_varkw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        )
-        kwargs: dict[str, object] = {}
-        optional_args = {
-            "frames_dir": Path(args.output_dir).resolve() / "frames",
-            "video_path": _postprocess_video_path(args),
-            "mano_assets_root": mano_root,
-        }
-        for key, value in optional_args.items():
-            if accepts_varkw or key in sig.parameters:
-                kwargs[key] = value
-        exporter(result_dir, h2s_dir, **kwargs)
+        exporter(result_dir, h2s_dir, mano_assets_root=mano_root)
         print(f"Wrote H2S dataset: {h2s_dir}")
     return h2s_dir
 
 
-def _export_threejs_result(args: argparse.Namespace, result_dir: Path) -> None:
-    if not args.export_threejs_result:
-        return
-    output_dir = (
-        Path(args.threejs_output_dir)
-        if args.threejs_output_dir
-        else result_dir / "threejs_scene"
-    )
-    current = (_threejs_scene_done(output_dir)
-               and (output_dir / "index.html").stat().st_mtime_ns >= (result_dir / "result.npz").stat().st_mtime_ns)
-    if not _step("Export Three.js result scene", current):
-        export_scene = _import_threejs_exporter()
-        data = export_scene(
-            result_dir=result_dir,
-            output_dir=output_dir,
-            frames_dir=Path(args.output_dir).resolve() / "frames",
-            depth_dir=Path(args.output_dir).resolve() / ("depth" if args.run_gsplat_refinement else "egomatrix/depth"),
-            intrinsics_dir=Path(args.output_dir).resolve() / "intrinsics",
-            frames=args.threejs_frames,
-            num_frames=args.threejs_num_frames,
-            depth_stride=max(1, args.threejs_depth_stride),
-            max_depth_points=max(1, args.threejs_max_depth_points),
-            max_depth=args.threejs_max_depth,
-            max_object_faces=args.threejs_max_object_faces,
-            max_scene_faces=args.threejs_max_scene_faces,
-            mano_assets_root=_default_threejs_mano_assets_root(args),
-        )
-        print(f"Wrote Three.js scene: {output_dir / 'index.html'}")
-        print(f"  frames: {data['meta']['frame_indices']}")
-        print(f"  hand meshes: {data['meta']['hand_mesh_status']}")
-
-
 def _add_weight_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--depth_pro2_weights",
-        "--moge_weights",
-        dest="depth_pro2_weights",
-        default="data/weights/depth_pro2",
-    )
+    p.add_argument("--depth_pro2_weights", default="data/weights/depth_pro2")
     p.add_argument("--depth_pro2_window", type=int, default=16)
     p.add_argument("--depth_pro2_overlap", type=int, default=4)
     p.add_argument(
@@ -432,12 +300,7 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
         default="auto",
     )
     p.add_argument("--sam3_weights", default="data/weights/sam3")
-    p.add_argument(
-        "--genia_weights",
-        "--sam3d_weights",
-        dest="genia_weights",
-        default="data/weights/genia",
-    )
+    p.add_argument("--genia_weights", default="data/weights/genia")
     p.add_argument("--genia_max_views", type=int, default=6)
     p.add_argument("--no_genia_two_pass", action="store_true")
     p.add_argument("--genia_min_view_angle_deg", type=float, default=15.0)
@@ -453,213 +316,10 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--genia_icp", action="store_true")
     p.add_argument("--point2pose_weights", default="data/weights/point2pose")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
-    p.add_argument(
-        "--vipe4d_weights",
-        "--slam_weights",
-        dest="vipe4d_weights",
-        default="data/weights/vipe4d",
-    )
+    p.add_argument("--vipe4d_weights", default="data/weights/vipe4d")
     p.add_argument("--geocalib_weights_path", default="data/weights/geocalib")
     p.add_argument("--vidihand_weights", default="data/weights/vidihand")
     p.add_argument("--mano_weights", default=None)
-
-
-def _add_gsplat_args(p: argparse.ArgumentParser) -> None:
-    g = p.add_argument_group("gsplat refinement")
-    g.add_argument(
-        "--gsplat_refine_epochs", type=int, default=GSPLAT_DEFAULTS["epochs"]
-    )
-    g.add_argument(
-        "--gsplat_refine_batch_size", type=int, default=GSPLAT_DEFAULTS["batch_size"]
-    )
-    g.add_argument(
-        "--gsplat_refine_train_resolution_scale",
-        type=float,
-        default=GSPLAT_DEFAULTS["train_resolution_scale"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_gaussians",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_gaussians"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_object_pose",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_object_pose"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_object_scale",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_object_scale"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_hand_pose",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_hand_pose"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_hand_articulation",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_hand_articulation"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_hand_shape",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_hand_shape"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_hand_scale",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_hand_scale"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_camera_pose",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_camera_pose"],
-    )
-    g.add_argument(
-        "--gsplat_refine_init_opacity_obj",
-        type=float,
-        default=GSPLAT_DEFAULTS["init_opacity_obj"],
-    )
-    g.add_argument(
-        "--gsplat_refine_init_opacity_hand",
-        type=float,
-        default=GSPLAT_DEFAULTS["init_opacity_hand"],
-    )
-    g.add_argument(
-        "--gsplat_refine_init_opacity_bg",
-        type=float,
-        default=GSPLAT_DEFAULTS["init_opacity_bg"],
-    )
-    g.add_argument(
-        "--gsplat_refine_init_gaussian_scale_factor",
-        type=float,
-        default=GSPLAT_DEFAULTS["init_gaussian_scale_factor"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_perceptual",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_perceptual"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_hand_object_penetration",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_hand_object_penetration"],
-    )
-    g.add_argument(
-        "--gsplat_refine_hand_object_penetration_margin",
-        type=float,
-        default=GSPLAT_DEFAULTS["hand_object_penetration_margin"],
-    )
-    g.add_argument(
-        "--gsplat_refine_object_sdf_resolution",
-        type=int,
-        default=GSPLAT_DEFAULTS["object_sdf_resolution"],
-    )
-    g.add_argument(
-        "--gsplat_refine_hand_object_penetration_max_verts",
-        type=int,
-        default=GSPLAT_DEFAULTS["hand_object_penetration_max_verts"],
-    )
-    g.add_argument(
-        "--gsplat_refine_perceptual_resize",
-        type=int,
-        default=GSPLAT_DEFAULTS["perceptual_resize"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_schedule",
-        choices=("constant", "cosine"),
-        default=GSPLAT_DEFAULTS["lr_schedule"],
-    )
-    g.add_argument(
-        "--gsplat_refine_lr_cosine_min_factor",
-        type=float,
-        default=GSPLAT_DEFAULTS["lr_cosine_min_factor"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_object_rot",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_object_rot"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_object_trans",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_object_trans"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_hand_rot",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_hand_rot"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_hand_articulation",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_hand_articulation"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_hand_trans",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_hand_trans"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_camera_rot",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_camera_rot"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_camera_trans",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_camera_trans"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_vertex_smoothness",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_vertex_smoothness"],
-        help="Weight for world-space vertex acceleration smoothness. 0 disables.",
-    )
-    g.add_argument(
-        "--gsplat_refine_vertex_smoothness_scale",
-        type=float,
-        default=GSPLAT_DEFAULTS["vertex_smoothness_scale"],
-        help="Metric tolerance in meters used to normalize vertex acceleration.",
-    )
-    g.add_argument(
-        "--gsplat_refine_vertex_smoothness_max_vertices",
-        type=int,
-        default=GSPLAT_DEFAULTS["vertex_smoothness_max_vertices"],
-        help="Max vertices sampled per object/hand for vertex smoothness. <=0 uses all.",
-    )
-    g.add_argument(
-        "--gsplat_refine_w_mask", type=float, default=GSPLAT_DEFAULTS["w_mask"]
-    )
-    g.add_argument(
-        "--gsplat_refine_w_relative_depth",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_relative_depth"],
-    )
-    g.add_argument(
-        "--gsplat_refine_render_every",
-        type=int,
-        default=GSPLAT_DEFAULTS["render_every"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_hand_object_relative_rot",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_hand_object_relative_rot"],
-    )
-    g.add_argument(
-        "--gsplat_refine_w_smooth_hand_object_relative_trans",
-        type=float,
-        default=GSPLAT_DEFAULTS["w_smooth_hand_object_relative_trans"],
-    )
-    g.add_argument("--gsplat_refine_mask_background", action="store_true")
-    g.add_argument("--gsplat_refine_debug_frame", type=int, default=None)
-    g.add_argument(
-        "--gsplat_refine_vgg_weights_path",
-        default="data/weights/gsplat_refinement/vgg16-397923af.pth",
-        help="Local VGG16 ImageNet checkpoint provisioned by reconstruction setup.",
-    )
 
 
 def _add_gaussian_wrapping_args(p: argparse.ArgumentParser) -> None:
@@ -724,18 +384,6 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="For --object_mesh, trust the provided mesh scale and skip Depth Pro 2-L/Point2Pose scale estimation.",
     )
-    p.add_argument(
-        "--hand_tracking",
-        choices=("vidihand",),
-        default="vidihand",
-        help="3D hand tracking backend (default: vidihand).",
-    )
-    p.add_argument(
-        "--segmentation_backend",
-        choices=("sam3",),
-        default="sam3",
-        help="Video segmentation backend (default: sam3 using SAM 3.1 facebook/sam3.1 from ModelScope).",
-    )
     p.add_argument("--vidihand_mode", default="autoregressive", choices=("autoregressive", "independent"))
     p.add_argument("--vidihand_decode", default="clip", choices=("clip", "per_window"))
     p.add_argument("--vidihand_resize", type=int, default=480)
@@ -744,14 +392,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--run_slam",
         "--run_vipe4d",
-        "--run_droid_slam",
         dest="run_slam",
         action="store_true",
         help="Run ViPE4D monocular SLAM (scale-aligned to Depth Pro 2-L depth on static pixels).",
     )
     p.add_argument("--run_gravity_alignment", action="store_true")
-    p.add_argument("--run_gsplat_refinement", action="store_true",
-                   help="Use the legacy 2DGS pipeline instead of EgoMatrix.")
     contact = p.add_mutually_exclusive_group()
     contact.add_argument("--haco_root", help="Provisioned HACO_RELEASE checkout with HaMeR checkpoint.")
     contact.add_argument("--haco_npz", help="Frame-aligned per-vertex HACO probabilities (right/left).")
@@ -764,7 +409,6 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Reconstruct the static background scene mesh and Gaussians with Gaussian Wrapping.",
     )
-    p.add_argument("--export_threejs_result", action="store_true")
     p.add_argument(
         "--export_h2s_dataset",
         action=argparse.BooleanOptionalAction,
@@ -773,11 +417,6 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dev", action="store_true")
-
-    p.add_argument("--min_iou", type=float, default=0.1)
-    p.add_argument("--mask_min_pixels", type=int, default=256)
-    p.add_argument("--interp_betas", choices=("fixed", "interp"), default="fixed")
-    p.add_argument("--interp_max_gap_frames", type=int, default=15)
 
     p.add_argument(
         "--geocalib_weights", choices=("pinhole", "distorted"), default="pinhole"
@@ -795,29 +434,12 @@ def parse_args() -> argparse.Namespace:
         default="z_up",
     )
 
-    p.add_argument("--bg_init_stride", type=int, default=10)
-    p.add_argument("--bg_voxel_size", type=float, default=0.005)
-    p.add_argument("--bg_max_points", type=int, default=100000)
-
-    p.add_argument("--threejs_output_dir", default=None)
-    p.add_argument("--threejs_frames", default=None)
-    p.add_argument("--threejs_num_frames", type=int, default=8)
-    p.add_argument("--threejs_depth_stride", type=int, default=24)
-    p.add_argument("--threejs_max_depth_points", type=int, default=2500)
-    p.add_argument("--threejs_max_depth", type=float, default=8.0)
-    p.add_argument("--threejs_max_object_faces", type=int, default=20000)
-    p.add_argument("--threejs_max_scene_faces", type=int, default=40000)
-    p.add_argument("--threejs_mano_assets_root", default=None)
-
     _add_weight_args(p)
-    _add_gsplat_args(p)
     _add_gaussian_wrapping_args(p)
     return p.parse_args()
 
 
 def _validate_args(args: argparse.Namespace) -> None:
-    if args.run_gsplat_refinement and (args.haco_npz or args.haco_root):
-        raise ValueError("HACO requires EgoMatrix")
     if args.haco_npz and not Path(args.haco_npz).is_file():
         raise FileNotFoundError(args.haco_npz)
     if min(args.egomatrix_coarse_steps, args.egomatrix_local_steps) < 1:
@@ -845,13 +467,11 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
     run_ego_wilor(
         video_path=args.video,
         output_dir=args.output_dir,
-        segmentation_backend=args.segmentation_backend,
         sam3_weights=args.sam3_weights,
-        sam2_weights=args.sam3_weights,  # required compatibility argument in run_ego_wilor
         reference_frame=args.reference_frame,
         undistort=args.undistort,
         anycalib_weights=args.anycalib_weights,
-        run_geocalib=args.run_gravity_alignment and not args.run_gsplat_refinement,
+        run_geocalib=args.run_gravity_alignment,
         geocalib_weights_path=args.geocalib_weights_path,
         geocalib_weights=args.geocalib_weights,
         geocalib_camera_model=args.geocalib_camera_model,
@@ -864,10 +484,6 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         depth_pro2_overlap=args.depth_pro2_overlap,
         depth_pro2_mode=args.depth_pro2_mode,
         depth_pro2_precision=args.depth_pro2_precision,
-        min_iou=args.min_iou,
-        mask_min_pixels=args.mask_min_pixels,
-        interp_betas=args.interp_betas,
-        interp_max_gap_frames=args.interp_max_gap_frames,
         object_prompt=args.object_prompt,
         object_mesh_path=args.object_mesh,
         skip_object_scale_estimation=args.skip_object_scale_estimation,
@@ -882,64 +498,16 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         point2pose_weights=args.point2pose_weights,
         run_slam=args.run_slam,
         vipe4d_weights=args.vipe4d_weights,
-        bg_init_stride=args.bg_init_stride,
-        bg_voxel_size=args.bg_voxel_size,
-        bg_max_points=args.bg_max_points,
-        hand_pose_source="vidihand",
-        run_hamer_pass=False,
         vidihand_weights=args.vidihand_weights,
         vidihand_mano_dir=args.mano_weights,
         vidihand_mode=args.vidihand_mode,
         vidihand_decode=args.vidihand_decode,
         vidihand_resize=args.vidihand_resize,
-        egomatrix=not args.run_gsplat_refinement,
+        egomatrix=True,
         haco_npz=args.haco_npz,
         haco_root=args.haco_root,
         egomatrix_coarse_steps=args.egomatrix_coarse_steps,
         egomatrix_local_steps=args.egomatrix_local_steps,
-        run_refinement=False,
-        run_refinement_simple=args.run_gsplat_refinement,
-        simple_refinement_epochs=args.gsplat_refine_epochs,
-        simple_refinement_batch_size=args.gsplat_refine_batch_size,
-        simple_refinement_train_resolution_scale=args.gsplat_refine_train_resolution_scale,
-        simple_refinement_lr_gaussians=args.gsplat_refine_lr_gaussians,
-        simple_refinement_lr_object_pose=args.gsplat_refine_lr_object_pose,
-        simple_refinement_lr_object_scale=args.gsplat_refine_lr_object_scale,
-        simple_refinement_lr_hand_pose=args.gsplat_refine_lr_hand_pose,
-        simple_refinement_lr_hand_articulation=args.gsplat_refine_lr_hand_articulation,
-        simple_refinement_lr_hand_shape=args.gsplat_refine_lr_hand_shape,
-        simple_refinement_lr_hand_scale=args.gsplat_refine_lr_hand_scale,
-        simple_refinement_lr_camera_pose=args.gsplat_refine_lr_camera_pose,
-        simple_refinement_lr_schedule=args.gsplat_refine_lr_schedule,
-        simple_refinement_lr_cosine_min_factor=args.gsplat_refine_lr_cosine_min_factor,
-        simple_refinement_w_smooth_object_rot=args.gsplat_refine_w_smooth_object_rot,
-        simple_refinement_w_smooth_object_trans=args.gsplat_refine_w_smooth_object_trans,
-        simple_refinement_w_smooth_hand_rot=args.gsplat_refine_w_smooth_hand_rot,
-        simple_refinement_w_smooth_hand_articulation=args.gsplat_refine_w_smooth_hand_articulation,
-        simple_refinement_w_smooth_hand_trans=args.gsplat_refine_w_smooth_hand_trans,
-        simple_refinement_w_smooth_hand_object_relative_rot=args.gsplat_refine_w_smooth_hand_object_relative_rot,
-        simple_refinement_w_smooth_hand_object_relative_trans=args.gsplat_refine_w_smooth_hand_object_relative_trans,
-        simple_refinement_w_smooth_camera_rot=args.gsplat_refine_w_smooth_camera_rot,
-        simple_refinement_w_smooth_camera_trans=args.gsplat_refine_w_smooth_camera_trans,
-        simple_refinement_w_vertex_smoothness=args.gsplat_refine_w_vertex_smoothness,
-        simple_refinement_vertex_smoothness_scale=args.gsplat_refine_vertex_smoothness_scale,
-        simple_refinement_vertex_smoothness_max_vertices=args.gsplat_refine_vertex_smoothness_max_vertices,
-        simple_refinement_w_mask=args.gsplat_refine_w_mask,
-        simple_refinement_w_relative_depth=args.gsplat_refine_w_relative_depth,
-        simple_refinement_w_perceptual=args.gsplat_refine_w_perceptual,
-        simple_refinement_vgg_weights_path=args.gsplat_refine_vgg_weights_path,
-        simple_refinement_perceptual_resize=args.gsplat_refine_perceptual_resize,
-        simple_refinement_w_hand_object_penetration=args.gsplat_refine_w_hand_object_penetration,
-        simple_refinement_hand_object_penetration_margin=args.gsplat_refine_hand_object_penetration_margin,
-        simple_refinement_object_sdf_resolution=args.gsplat_refine_object_sdf_resolution,
-        simple_refinement_hand_object_penetration_max_verts=args.gsplat_refine_hand_object_penetration_max_verts,
-        simple_refinement_mask_background=args.gsplat_refine_mask_background,
-        simple_refinement_render_every=args.gsplat_refine_render_every,
-        simple_refinement_debug_frame=args.gsplat_refine_debug_frame,
-        init_opacity_obj=args.gsplat_refine_init_opacity_obj,
-        init_opacity_hand=args.gsplat_refine_init_opacity_hand,
-        init_opacity_bg=args.gsplat_refine_init_opacity_bg,
-        init_gaussian_scale_factor=args.gsplat_refine_init_gaussian_scale_factor,
         run_static_scene=args.run_static_scene,
         gw_rasterizer=args.gw_rasterizer,
         gw_iterations=args.gw_iterations,
@@ -977,7 +545,6 @@ def run_from_args(args: argparse.Namespace) -> None:
     _validate_args(args)
     final_result_dir = _run_vidihand(args)
     _export_h2s_dataset(args, final_result_dir)
-    _export_threejs_result(args, final_result_dir)
     print(f"  final_result_bundle: {final_result_dir}/")
 
 

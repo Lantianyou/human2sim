@@ -191,12 +191,12 @@ class TrackingCommand(CommandTerm):
         self._tracked_joint_ids, self._tracked_joint_names = self.robot.find_joints(
             cfg.joint_names
         )
-        file_joint_names = motion_data.file_joint_names or cfg.file_joint_names
-        if file_joint_names is not None:
+        robot_joint_names = motion_data.robot_joint_names or cfg.robot_joint_names
+        if robot_joint_names:
             file_to_isaac = [
-                file_joint_names.index(n)
+                robot_joint_names.index(n)
                 for n in self._tracked_joint_names
-                if n in file_joint_names
+                if n in robot_joint_names
             ]
             if len(file_to_isaac) == len(self._tracked_joint_names):
                 self.joint_pos = self._joint_pos_file[:, file_to_isaac]
@@ -431,15 +431,15 @@ class TrackingCommand(CommandTerm):
         # properties return (E, 0) and every consumer -- the finger-tracking metric and
         # `motion_finger_joint_pos_gaussian_exp` -- raises on the shape mismatch against
         # the measured per-hand positions.
-        file_joint_names = md.file_joint_names or cfg.file_joint_names
+        robot_joint_names = md.robot_joint_names or cfg.robot_joint_names
         for side in ("left", "right"):
             existing = getattr(self, f"retargeted_{side}_finger_joints")
             if existing is not None and existing.shape[-1] > 0:
                 continue
             sim_names = getattr(self, f"_{side}_finger_joint_names")
-            if not sim_names or not file_joint_names:
+            if not sim_names or not robot_joint_names:
                 continue
-            if not all(n in file_joint_names for n in sim_names):
+            if not all(n in robot_joint_names for n in sim_names):
                 warnings.warn(
                     f"TrackingCommand: no finger-joint reference for the {side} hand -- "
                     f"neither `{side}_finger_joints` nor the whole-body joint trajectory "
@@ -447,7 +447,7 @@ class TrackingCommand(CommandTerm):
                     stacklevel=2,
                 )
                 continue
-            reorder = [file_joint_names.index(n) for n in sim_names]
+            reorder = [robot_joint_names.index(n) for n in sim_names]
             setattr(
                 self,
                 f"retargeted_{side}_finger_joints",

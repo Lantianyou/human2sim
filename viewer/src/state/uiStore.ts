@@ -6,7 +6,6 @@ import type {
   HandShadingMode,
   LayerVisibility,
   LoadedSceneDataset,
-  RendererBackend,
   StudioMode,
 } from '../types/dataset';
 
@@ -20,10 +19,8 @@ export interface CompareConfig {
 }
 
 export interface RendererStatusInfo {
-  requested: RendererBackend;
-  active: RendererBackend;
+  active: 'spark-webgl2';
   adapterName?: string;
-  fallbackReason?: string;
   contextLost: boolean;
 }
 
@@ -35,9 +32,7 @@ interface UIStoreState {
   layers: LayerVisibility;
   handShading: HandShadingMode;
   splatOpacity: number;
-  splatPointScale: number;
   selectedRolloutId: string | null;
-  selectedEntity: string | null;
   compare: CompareConfig;
   renderer: RendererStatusInfo;
   dataset: LoadedSceneDataset | null;
@@ -59,9 +54,7 @@ interface UIStoreState {
   setLayer: (key: keyof LayerVisibility, value: boolean) => void;
   setHandShading: (mode: HandShadingMode) => void;
   setSplatOpacity: (v: number) => void;
-  setSplatPointScale: (v: number) => void;
   setSelectedRolloutId: (id: string | null) => void;
-  setSelectedEntity: (id: string | null) => void;
   setCompareConfig: (patch: Partial<CompareConfig>) => void;
   setActiveRendererInfo: (patch: Partial<RendererStatusInfo>) => void;
   setDataset: (dataset: LoadedSceneDataset | null) => void;
@@ -97,9 +90,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   layers: { ...DEFAULT_LAYERS },
   handShading: 'skin',
   splatOpacity: 1.0,
-  splatPointScale: 1.0,
   selectedRolloutId: null,
-  selectedEntity: null,
   compare: {
     layout: 'split',
     leftSource: 'video',
@@ -109,7 +100,6 @@ export const useUIStore = create<UIStoreState>((set) => ({
     matchVideoTone: true,
   },
   renderer: {
-    requested: 'spark-webgl2',
     active: 'spark-webgl2',
     adapterName: 'Spark 2.4 (GPU + WASM)',
     contextLost: false,
@@ -181,9 +171,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
     })),
   setHandShading: (handShading) => set({ handShading }),
   setSplatOpacity: (splatOpacity) => set({ splatOpacity }),
-  setSplatPointScale: (splatPointScale) => set({ splatPointScale }),
   setSelectedRolloutId: (selectedRolloutId) => set({ selectedRolloutId }),
-  setSelectedEntity: (selectedEntity) => set({ selectedEntity }),
   setCompareConfig: (patch) =>
     set((s) => ({
       compare: { ...s.compare, ...patch },

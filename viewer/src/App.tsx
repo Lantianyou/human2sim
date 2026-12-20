@@ -21,7 +21,6 @@ export function App() {
   const mode = useUIStore((s) => s.mode);
   const compare = useUIStore((s) => s.compare);
   const layers = useUIStore((s) => s.layers);
-  const renderer = useUIStore((s) => s.renderer);
   const dataset = useUIStore((s) => s.dataset);
   const isLoading = useUIStore((s) => s.isLoading);
   const loadingStatus = useUIStore((s) => s.loadingStatus);
@@ -167,7 +166,7 @@ export function App() {
       { id: 'layer-contacts', group: 'Overlays', label: 'Toggle Contacts & Normals', onSelect: () => toggleLayer('contacts') },
       { id: 'layer-collision', group: 'Overlays', label: 'Toggle Collision Wireframe', onSelect: () => toggleLayer('collisionMesh') },
       { id: 'layer-rollout', group: 'Overlays', label: 'Toggle Simulation Rollout', onSelect: () => toggleLayer('simRollout') },
-      { id: 'action-open', group: 'Dataset', label: 'Open Local .h2s or result/ Folder', onSelect: () => void handleImportDirectory() },
+      { id: 'action-open', group: 'Dataset', label: 'Open Local .h2s Folder', onSelect: () => void handleImportDirectory() },
       { id: 'action-sample', group: 'Dataset', label: 'Reload Built-in Sample Pack', onSelect: () => void loadSample() },
       { id: 'action-snap', group: 'Export', label: 'Capture PNG Snapshot', onSelect: requestSnapshot },
     ],
@@ -291,7 +290,7 @@ export function App() {
         <main className="relative min-w-0 flex-1 overflow-hidden">
           {renderViewport()}
 
-          {/* Subtle status banners only when fallback/error/loading occurs */}
+          {/* Subtle status banners only when error/loading occurs */}
           {isLoading && (
             <div className="pointer-events-none absolute bottom-4 left-4 z-30 rounded-md border border-white/10 bg-[#12151B]/90 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
               {loadingStatus}
@@ -312,17 +311,11 @@ export function App() {
             </div>
           )}
 
-          {renderer.fallbackReason && !errorMessage && (
-            <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded bg-[#12151B]/80 px-2 py-1 font-mono text-[10px] text-amber-300/90 ring-1 ring-amber-400/20">
-              {renderer.fallbackReason}
-            </div>
-          )}
-
           {dragActive && (
             <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-sky-400/70 bg-sky-950/50 backdrop-blur-sm">
               <Upload className="h-8 w-8 text-sky-300" />
               <div className="text-sm font-medium text-sky-100">
-                Drop a .h2s Scene Dataset, legacy result/ folder, .spz, .ply, or .glb
+                Drop a .h2s Scene Dataset, .spz, or .ply file
               </div>
             </div>
           )}

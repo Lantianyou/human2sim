@@ -219,28 +219,6 @@ def scale_bundle(src_dir: Path, dst_dir: Path, scale: float, force: bool) -> dic
     }
 
 
-def export_threejs(bundle_dir: Path, mano_assets_root: Path | None) -> None:
-    reconstruction_root = Path(__file__).resolve().parents[1]
-    no_depth_dir = Path("/tmp/v2d_no_depth")
-    no_depth_dir.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        sys.executable,
-        "modules/v2d_pipelines/export_result_threejs_scene.py",
-        "--result_dir",
-        str(bundle_dir.resolve()),
-        "--depth_dir",
-        str(no_depth_dir),
-        "--output_dir",
-        str((bundle_dir / "threejs_scene").resolve()),
-        "--max_depth_points",
-        "0",
-    ]
-    if mano_assets_root is not None:
-        cmd.extend(["--mano_assets_root", str(mano_assets_root.resolve())])
-    subprocess.run(cmd, cwd=reconstruction_root, check=True)
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Scale a result bundle while keeping object transforms as rigid poses."
@@ -255,16 +233,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--force", action="store_true", help="Overwrite the output directory if it exists")
     parser.add_argument("--zip", action="store_true", help="Create <output-dir>.zip")
     parser.add_argument("--zip-path", type=Path, help="Explicit zip output path")
-    parser.add_argument(
-        "--export-threejs",
-        action="store_true",
-        help="Regenerate a Three.js viewer without depth points",
-    )
-    parser.add_argument(
-        "--mano-assets-root",
-        type=Path,
-        help="MANO assets root for --export-threejs",
-    )
     return parser.parse_args()
 
 
@@ -274,8 +242,6 @@ def main() -> None:
     output_dir = args.output_dir.resolve() if args.output_dir else input_dir.with_name(input_dir.name + "_scaled")
 
     summary = scale_bundle(input_dir, output_dir, args.scale, args.force)
-    if args.export_threejs:
-        export_threejs(output_dir, args.mano_assets_root)
 
     zip_path = None
     if args.zip or args.zip_path:

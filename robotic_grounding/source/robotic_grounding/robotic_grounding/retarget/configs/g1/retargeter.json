@@ -1,6 +1,6 @@
 {
-  "_description": "IK targets (robot frame -> source joint), foot framing, and posture-task weights for the G1 retargeter.",
-  "_provenance": "URDF + foot frames + ankle_roll_offset are local to this repo. ik_map weights and posture_task were seeded from NVIDIA/soma-retargeter and tuned for knee articulation and wrist-preserving elbow branch selection; values diverge from upstream by design.",
+  "_description": "IK targets (robot frame -> source joint) and foot framing for the G1 retargeter.",
+  "_provenance": "URDF + foot frames + ankle_roll_offset are local to this repo. ik_map weights were seeded from NVIDIA/soma-retargeter and tuned for knee articulation and wrist-preserving elbow branch selection; values diverge from upstream by design.",
   "_upstream_reference": "https://github.com/NVIDIA/soma-retargeter/blob/main/soma_retargeter/configs/unitree_g1/soma_to_g1_retargeter_config.json",
   "ankle_roll_offset": 0.037,
   "base_source_joint": "Hips",
@@ -63,12 +63,6 @@
   "package_dirs": [
     "../../../assets/urdfs/g1"
   ],
-  "posture_task": {
-    "gain": 1,
-    "lm_damping": 0,
-    "q0_cost": 0.0,
-    "q_prev_cost": 0.05
-  },
   "robot_name": "g1",
   "schema_version": 1,
   "source_model": "soma",

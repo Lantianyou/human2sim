@@ -733,8 +733,6 @@ def main():
                 Path(sam2_masks_dir).mkdir(parents=True, exist_ok=True)
                 c_sam2_masks_dir = f"{c_job}/masks_raw_sam2" if mask_postprocess_enabled else f"{c_job}/masks"
                 sam_weights_host = _WEIGHTS_DIR / "sam3"
-                if not sam_weights_host.exists() and (_WEIGHTS_DIR / "sam2").exists():
-                    sam_weights_host = _WEIGHTS_DIR / "sam2"
                 _run_gpu(
                     IMAGE_SAM3,
                     [

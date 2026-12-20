@@ -57,8 +57,8 @@ def test_dual_hand_layout_matches_ground_truth():
     assert left.finger_dof_ids == tuple(range(6, 28))  # 22 finger DOFs
     assert left.finger_joint_names[0] == "left_thumb_CMC_FE"
     assert left.finger_joint_names[-1] == "left_pinky_DIP"
-    assert left.wrist_body_id == 3  # left_sharpa_wave/left_hand_C_MC
-    assert left.fingertip_body_ids == (8, 12, 16, 20, 25)  # the *_DP tips
+    assert left.palm_frame.body_id == 3  # left_sharpa_wave/left_hand_C_MC
+    assert tuple(frame.body_id for frame in left.dp_frames) == (8, 12, 16, 20, 25)  # the *_DP tips
     assert len(left.link_geometry) == 23
     assert left.contact_link_count == 17
     assert len(left.collision_shape_ids) == 54
@@ -75,8 +75,8 @@ def test_dual_hand_layout_matches_ground_truth():
     assert right.finger_dof_ids == tuple(range(34, 56))
     assert right.finger_joint_names[0] == "right_thumb_CMC_FE"
     assert right.finger_joint_names[-1] == "right_pinky_DIP"
-    assert right.wrist_body_id == 29
-    assert right.fingertip_body_ids == (34, 38, 42, 46, 51)
+    assert right.palm_frame.body_id == 29
+    assert tuple(frame.body_id for frame in right.dp_frames) == (34, 38, 42, 46, 51)
     assert len(right.link_geometry) == 23
     assert right.contact_link_count == 17
     assert len(right.collision_shape_ids) == 54
@@ -103,13 +103,12 @@ def test_palm_dp_and_true_fingertip_frames_are_explicit():
     for side in ("left", "right"):
         hand = layout.hand(side)
         assert hand.palm_frame.name == f"{side}_hand_C_MC"
-        assert hand.palm_frame.body_id == hand.wrist_body_id
+        assert builder.body_label[hand.palm_frame.body_id].endswith(f"/{side}_hand_C_MC")
         assert hand.palm_frame.body_to_frame_pos == (0.0, 0.0, 0.0)
         assert tuple(frame.name for frame in hand.dp_frames) == tuple(f"{side}_{digit}_DP" for digit in _DIGITS)
         assert tuple(frame.name for frame in hand.fingertip_frames) == tuple(
             f"{side}_{digit}_fingertip" for digit in _DIGITS
         )
-        assert hand.fingertip_body_ids == tuple(frame.body_id for frame in hand.dp_frames)
         for dp, tip in zip(hand.dp_frames, hand.fingertip_frames, strict=True):
             assert builder.body_label[dp.body_id].endswith(f"/{dp.name}")
             assert dp.body_to_frame_pos == (0.0, 0.0, 0.0)

@@ -46,21 +46,10 @@ parser.add_argument(
     "--seed", type=int, default=None, help="Seed used for the environment"
 )
 parser.add_argument(
-    "--use_pretrained_checkpoint",
-    action="store_true",
-    help="Use the pre-trained checkpoint from Nucleus.",
-)
-parser.add_argument(
     "--real-time",
     action="store_true",
     default=False,
     help="Run in real-time, if possible.",
-)
-parser.add_argument(
-    "--scene_config",
-    type=str,
-    default=None,
-    help="Path to the scene configuration file.",
 )
 parser.add_argument(
     "--motion_file",
@@ -140,14 +129,6 @@ from isaaclab_rl.rsl_rl import (
     handle_deprecated_rsl_rl_cfg,
 )
 
-# Optional: pretrained checkpoint download (not available in all Isaac Lab versions)
-try:
-    from isaaclab_rl.utils.pretrained_checkpoint import (
-        get_published_pretrained_checkpoint,
-    )
-except ImportError:
-    get_published_pretrained_checkpoint = None
-
 import isaaclab_tasks  # noqa: F401
 import robotic_grounding.tasks  # noqa: F401
 import robotic_grounding.tasks.v2d.mdp as mdp
@@ -170,10 +151,6 @@ def main(
     agent_cfg: RslRlBaseRunnerCfg,
 ):
     """Play with RSL-RL agent."""
-    # grab task name for checkpoint path
-    task_name = args_cli.task.split(":")[-1]
-    train_task_name = task_name.replace("-Play", "")
-
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_rsl_rl_version)
@@ -182,7 +159,7 @@ def main(
     )
 
     # Apply scene config: --motion_file (single) or --motion_dir (bank) takes
-    # priority, then --scene_config YAML, then the env_cfg default.
+    # priority, then the env_cfg default.
     if args_cli.motion_file is not None and args_cli.motion_dir is not None:
         raise ValueError("Pass only one of --motion_file / --motion_dir.")
     motion_files = None
@@ -198,13 +175,6 @@ def main(
             scene_config,
             use_primitive_urdfs=args_cli.use_primitive_urdfs,
             motion_files=motion_files,
-        )
-        autoframe_viewer(env_cfg, scene_config.motion_file)
-    elif args_cli.scene_config is not None:
-        env_cfg.scene_config_path = args_cli.scene_config
-        scene_config = SceneConfig.from_yaml(args_cli.scene_config)
-        apply_scene_config(
-            env_cfg, scene_config, use_primitive_urdfs=args_cli.use_primitive_urdfs
         )
         autoframe_viewer(env_cfg, scene_config.motion_file)
 
@@ -237,20 +207,7 @@ def main(
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
     log_root_path = os.path.abspath(log_root_path)
     print(f"[INFO] Loading experiment from directory: {log_root_path}")
-    if args_cli.use_pretrained_checkpoint:
-        if get_published_pretrained_checkpoint is None:
-            print(
-                "[ERROR] --use_pretrained_checkpoint requires isaaclab_rl.utils.pretrained_checkpoint "
-                "which is not available in this Isaac Lab version."
-            )
-            return
-        resume_path = get_published_pretrained_checkpoint("rsl_rl", train_task_name)
-        if not resume_path:
-            print(
-                "[INFO] Unfortunately a pre-trained checkpoint is currently unavailable for this task."
-            )
-            return
-    elif args_cli.checkpoint:
+    if args_cli.checkpoint:
         resume_path = retrieve_file_path(args_cli.checkpoint)
     elif args_cli.wandb_id is not None:
         resume_path = download_run(args_cli.wandb_id)

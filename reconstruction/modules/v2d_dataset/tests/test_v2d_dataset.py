@@ -25,7 +25,6 @@ from v2d_dataset import (
     encode_spz,
     export_isaac_usd,
     extract_env_lighting,
-    h2s_to_legacy_bundle,
     legacy_bundle_to_h2s,
     rotate_sh_coefficients,
     sh_basis_real,
@@ -243,16 +242,6 @@ def test_dataset_v2_roundtrip_legacy_adapter_and_usd_export(tmp_path):
     obj_track = reader.load_object_track(reader.manifest.objects[0].object_id)
     assert obj_track["poses_world"].shape == (T_frames, 4, 4)
     np.testing.assert_allclose(obj_track["poses_world"][:, 0, 3], obj_t[:, 0, 3], atol=1e-4)
-
-    # Round-trip back to legacy bundle
-    legacy_out = tmp_path / "legacy_roundtrip"
-    h2s_to_legacy_bundle(h2s_dir, legacy_out)
-    assert (legacy_out / "result.npz").is_file()
-    with np.load(legacy_out / "result.npz", allow_pickle=False) as back:
-        assert back["object_to_world_transform"].shape == (T_frames, 4, 4)
-        np.testing.assert_allclose(
-            back["object_to_world_transform"][:, 0, 3], obj_t[:, 0, 3], atol=1e-4
-        )
 
     # Export Isaac Sim USDA with unified placement.json (T_place + scene_scale)
     placement_path = tmp_path / "placement.json"

@@ -8,6 +8,10 @@ Tests marked ``@pytest.mark.sequence_data`` need the optional reference corpora.
 Warp is imported lazily so the suite collects even where Warp is not installed.
 """
 
+import os
+
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
 import pytest
 
 from flash_chord.assets import ASSETS_DIR

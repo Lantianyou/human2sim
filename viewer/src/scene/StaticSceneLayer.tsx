@@ -32,8 +32,8 @@ async function loadExternalMesh(
 
 /**
  * Renders the static environment:
- * 1. Static 3D Gaussian Splats (`static_gaussians.spz` / `scene_gaussians.ply`) via
- *    native WebGPU TSL SplatMesh OR Spark 2.4.0 SplatMesh depending on active backend.
+ * 1. Static 3D Gaussian Splats (`static_scene/gaussians.spz` / `.ply`) via
+ *    Spark 2.4.0 `SplatMesh` (GPU anisotropic EWA + SH + WASM Worker radix sort).
  * 2. Invisible `ShadowCatcherProxy` (`THREE.ShadowMaterial`) aligned to `visual_mesh` or
  *    the calibrated tabletop plane so dynamic objects & hands cast realistic shadows onto 3DGS.
  * 3. Optional Visual Mesh and Collision Mesh wireframe layers for Inspect / Compare modes.

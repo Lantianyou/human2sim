@@ -38,7 +38,6 @@ export function InspectorDrawer() {
   const layers = useUIStore((s) => s.layers);
   const handShading = useUIStore((s) => s.handShading);
   const splatOpacity = useUIStore((s) => s.splatOpacity);
-  const splatPointScale = useUIStore((s) => s.splatPointScale);
   const compare = useUIStore((s) => s.compare);
   const renderer = useUIStore((s) => s.renderer);
   const dataset = useUIStore((s) => s.dataset);
@@ -46,7 +45,6 @@ export function InspectorDrawer() {
   const toggleLayer = useUIStore((s) => s.toggleLayer);
   const setHandShading = useUIStore((s) => s.setHandShading);
   const setSplatOpacity = useUIStore((s) => s.setSplatOpacity);
-  const setSplatPointScale = useUIStore((s) => s.setSplatPointScale);
   const setCompareConfig = useUIStore((s) => s.setCompareConfig);
 
   // Throttled 8Hz live frame telemetry (never updates at 60fps!)
@@ -296,21 +294,6 @@ export function InspectorDrawer() {
             step={0.05}
             value={splatOpacity}
             onChange={(e) => setSplatOpacity(Number(e.target.value))}
-            className="w-full accent-sky-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <div className="flex justify-between text-slate-400">
-            <span>WebGPU Splat Scale</span>
-            <span className="font-mono">{splatPointScale.toFixed(2)}x</span>
-          </div>
-          <input
-            type="range"
-            min={0.4}
-            max={2.0}
-            step={0.05}
-            value={splatPointScale}
-            onChange={(e) => setSplatPointScale(Number(e.target.value))}
             className="w-full accent-sky-400"
           />
         </div>

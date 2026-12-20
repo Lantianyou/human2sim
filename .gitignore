@@ -1,6 +1,8 @@
 # Root-only rules. Each subproject (reconstruction/, robotic_grounding/) has
 # its own .gitignore for package-specific artifacts.
 **.egg-info
+__pycache__/
+*.py[cod]
 
 # Editor workspace files
 *.code-workspace

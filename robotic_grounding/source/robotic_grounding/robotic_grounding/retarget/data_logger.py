@@ -358,21 +358,6 @@ OBJECT_FIELDS: list[FieldSpec] = [
 
 
 #############################################################
-# Vega whole-body fields
-#############################################################
-VEGA_FIELDS: list[FieldSpec] = [
-    ("robot_joint_names", pa.list_(pa.string()), list[str], False),
-    # Time series
-    (
-        "robot_joints",
-        pa.list_(pa.list_(pa.float32(), 58)),
-        list[list[float]],
-        True,
-    ),
-]
-
-
-#############################################################
 # Data logger class factory
 #############################################################
 def create_data_logger_class(
@@ -644,12 +629,4 @@ ManoSharpaData = create_data_logger_class(
 ManoDex3Data = create_data_logger_class(
     "ManoDex3Data",
     BASE_FIELDS + MANO_FIELDS + DEX3_MANO_FIELDS + OBJECT_FIELDS,
-)
-
-# Vega mobile-manipulator + Sharpa Wave hands: MANO/Sharpa hand data plus the
-# whole-body robot joint trajectory (VEGA_FIELDS). Consumed by the V2D
-# whole-body hand-object tracking command.
-VegaSharpaData = create_data_logger_class(
-    "VegaSharpaData",
-    BASE_FIELDS + MANO_FIELDS + SHARPA_FIELDS + VEGA_FIELDS + OBJECT_FIELDS,
 )

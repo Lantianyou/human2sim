@@ -14,7 +14,6 @@ per-(hand-link, object-body) on-device bucketing comes with the env.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 
 import numpy as np
 import warp as wp
@@ -117,19 +116,12 @@ def contact_gaps_w(model, state, contacts) -> np.ndarray:
 
 @dataclass(frozen=True)
 class ContactTrackerConfig:
-    """Live contact aggregation parameters.
+    """Live contact aggregation parameters."""
 
-    ``force_threshold`` is accepted for resolved-config compatibility but does not gate
-    contact presence; IsaacLab semantics use the number of raw simulator contacts.
-    """
-
-    force_threshold: float = 0.0
     sides: tuple[str, ...] = ("right", "left")
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sides", tuple(self.sides))
-        if not math.isfinite(self.force_threshold) or self.force_threshold < 0.0:
-            raise ValueError(f"force_threshold must be finite and non-negative, got {self.force_threshold}")
         if not self.sides or len(set(self.sides)) != len(self.sides):
             raise ValueError(f"contact sides must be unique and nonempty, got {self.sides}")
 

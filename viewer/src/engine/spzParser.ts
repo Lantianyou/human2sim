@@ -4,15 +4,6 @@ const SPZ_MAGIC = 0x5053474e; // 'NGSP' little-endian
 const SH_C0 = 0.28209479177387814;
 const COLOR_SCALE = 0.15;
 
-function sigmoid(x: number): number {
-  return 1 / (1 + Math.exp(-x));
-}
-
-function invSigmoid(y: number): number {
-  const clamped = Math.min(1 - 1e-6, Math.max(1e-6, y));
-  return Math.log(clamped / (1 - clamped));
-}
-
 function shDimForDegree(degree: number): number {
   switch (degree) {
     case 0:
@@ -36,34 +27,19 @@ async function gunzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
   if (!isGzip(bytes)) {
     return bytes;
   }
-  if (typeof DecompressionStream !== 'undefined') {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream('gzip'));
-    const ab = await new Response(stream).arrayBuffer();
-    return new Uint8Array(ab);
-  }
-  // Node.js fallback for unit testing if DecompressionStream is unavailable
-  const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<{
-    gunzipSync: (buf: Uint8Array) => Uint8Array;
-  }>;
-  const zlib = await dynamicImport('node:zlib');
-  return new Uint8Array(zlib.gunzipSync(bytes));
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const ab = await new Response(stream).arrayBuffer();
+  return new Uint8Array(ab);
 }
 
 async function gzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
-  if (typeof CompressionStream !== 'undefined') {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream('gzip'));
-    const ab = await new Response(stream).arrayBuffer();
-    return new Uint8Array(ab);
-  }
-  const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<{
-    gzipSync: (buf: Uint8Array) => Uint8Array;
-  }>;
-  const zlib = await dynamicImport('node:zlib');
-  return new Uint8Array(zlib.gzipSync(bytes));
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream('gzip'));
+  const ab = await new Response(stream).arrayBuffer();
+  return new Uint8Array(ab);
 }
 
 function readInt24LE(bytes: Uint8Array, offset: number): number {
@@ -84,7 +60,7 @@ function writeInt24LE(bytes: Uint8Array, offset: number, value: number): void {
 /**
  * Pure TypeScript SPZ (Niantic / Scaniverse 3DGS format) v1/v2/v3 decoder.
  * Decodes gzip-compressed or raw uncompressed SPZ buffers into standard Float32Arrays
- * consumable by both WebGPU TSL SplatMesh and Spark.js.
+ * consumable by Spark.js and procedural sample tests.
  */
 export async function parseSpz(
   input: ArrayBuffer | Uint8Array,
@@ -341,5 +317,3 @@ function float16ToFloat32(h: number): number {
   }
   return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
 }
-
-export { sigmoid, invSigmoid };

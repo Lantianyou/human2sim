@@ -3,12 +3,12 @@
 #
 # Unified Python 3.12 + PyTorch cu128 core environment family for reconstruction.
 # Consolidates the 7 identical-stack v2d modules that share Python 3.12,
-# PyTorch 2.7.0+cu128, and NumPy <2 without conflicting custom CUDA extensions:
+# PyTorch 2.10.0+cu128, and NumPy <2 without conflicting custom CUDA extensions:
 #   - v2d_host
 #   - v2d_anycalib
 #   - v2d_depth_pro2
 #   - v2d_geocalib
-#   - v2d_sam3 (and v2d_sam2 alias)
+#   - v2d_sam3
 #   - v2d_egomatrix
 #   - v2d_task_library_loader
 #

@@ -304,8 +304,8 @@ def test_sharpa_and_dex3_single_frame_kinematics() -> None:
     assert dq_l.shape == (14,)
     assert np.all(np.isfinite(dq_r))
     assert np.all(np.isfinite(dq_l))
-    assert len(dres_r["frame_task_errors"]) == len(right_dex3.frame_tasks)
-    assert len(dres_l["frame_task_errors"]) == len(left_dex3.frame_tasks)
+    assert len(dres_r["frame_task_errors"]) == len(right_dex3.target_to_source)
+    assert len(dres_l["frame_task_errors"]) == len(left_dex3.target_to_source)
 
 
 def test_dexmate_sharpa_ik_frax_and_hand_first() -> None:

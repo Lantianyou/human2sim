@@ -15,17 +15,17 @@ import {
   type RolloutTrajectory,
   type TrajectoryBuffers,
   type TrackingStatusCode,
+  type VirtualFileMap,
 } from '../types/dataset';
 import {
   opencvCamToWorldToThreeMatrix,
   projectWorldPointToPixel,
   rigidRowMajorToThreeMatrix,
 } from './cameraMath';
-import { loadLegacyBundle, type VirtualFileMap } from './LegacyBundleAdapter';
 import { parseNpy } from './npyParser';
-import { parseSplatPly } from './plyParser';
 import { buildArticulatedHandJoints, buildProceduralSampleScene } from './ProceduralSampleScene';
-import { parseSpz } from './spzParser';
+
+export type { VirtualFileMap };
 
 const STATUS_NAME_TO_CODE = new Map<string, TrackingStatusCode>(
   TRACKING_STATUS_NAMES.map((name, idx) => [name, idx as TrackingStatusCode]),
@@ -127,48 +127,6 @@ async function readParquetRows(bytes: Uint8Array): Promise<Record<string, unknow
     compressors: { ZSTD: (data, length) => decompressZstd(data, new Uint8Array(length)) },
   });
   return rows as Record<string, unknown>[];
-}
-
-function extractMatrix16(row: Record<string, unknown>, prefix: string): Float32Array | null {
-  const direct = row[prefix];
-  if (Array.isArray(direct) && direct.length === 16) {
-    return Float32Array.from(direct.map(Number));
-  }
-  if (direct instanceof Float32Array && direct.length === 16) {
-    return direct;
-  }
-  if (row[`${prefix}_00`] !== undefined) {
-    const out = new Float32Array(16);
-    for (let r = 0; r < 4; r++) {
-      for (let c = 0; c < 4; c++) {
-        out[r * 4 + c] = Number(row[`${prefix}_${r}${c}`] ?? (r === c ? 1 : 0));
-      }
-    }
-    return out;
-  }
-  if (row[`${prefix}_tx`] !== undefined || row[`${prefix}_x`] !== undefined) {
-    const tx = Number(row[`${prefix}_tx`] ?? row[`${prefix}_x`] ?? 0);
-    const ty = Number(row[`${prefix}_ty`] ?? row[`${prefix}_y`] ?? 0);
-    const tz = Number(row[`${prefix}_tz`] ?? row[`${prefix}_z`] ?? 0);
-    const qx = Number(row[`${prefix}_qx`] ?? 0);
-    const qy = Number(row[`${prefix}_qy`] ?? 0);
-    const qz = Number(row[`${prefix}_qz`] ?? 0);
-    const qw = Number(row[`${prefix}_qw`] ?? 1);
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(tx, ty, tz),
-      new THREE.Quaternion(qx, qy, qz, qw).normalize(),
-      new THREE.Vector3(1, 1, 1),
-    );
-    // Return row-major 16 for consistent conversion
-    const e = m.elements;
-    return new Float32Array([
-      e[0], e[4], e[8], e[12],
-      e[1], e[5], e[9], e[13],
-      e[2], e[6], e[10], e[14],
-      e[3], e[7], e[11], e[15],
-    ]);
-  }
-  return null;
 }
 
 async function loadHandMesh(
@@ -277,17 +235,8 @@ function normalizeEnvLighting(
     exposure: base.exposure,
     iblPreset: base.iblPreset,
   };
-  if (raw.dominantLight && typeof raw.dominantLight === 'object') {
-    Object.assign(out.dominantLight, raw.dominantLight);
-  }
-  if (raw.ambient && typeof raw.ambient === 'object') {
-    Object.assign(out.ambient, raw.ambient);
-  }
   if (typeof raw.exposure === 'number') out.exposure = raw.exposure;
-  if (typeof raw.iblPreset === 'string') {
-    out.iblPreset = raw.iblPreset as EnvLightingConfig['iblPreset'];
-  }
-  // Support Python v2d_dataset snake_case env_lighting.json
+  // Canonical Python v2d_dataset snake_case env_lighting.json
   if (Array.isArray(raw.dominant_light_dir) && raw.dominant_light_dir.length === 3) {
     const [dx, dy, dz] = raw.dominant_light_dir.map(Number);
     out.dominantLight.direction = worldUp === 'z' ? [dx * 2.8, dz * 2.8, -dy * 2.8] : [dx * 2.8, dy * 2.8, dz * 2.8];
@@ -306,19 +255,8 @@ function normalizeEnvLighting(
   return out;
 }
 
-async function parseSplatAsset(
-  bytes: Uint8Array,
-  fileName: string,
-  worldUp: 'y' | 'z',
-): Promise<GaussianSplatData> {
-  const lower = fileName.toLowerCase();
-  if (lower.endsWith('.spz')) {
-    return parseSpz(bytes, fileName, worldUp);
-  }
-  if (lower.endsWith('.ply')) {
-    return parseSplatPly(bytes, fileName, worldUp);
-  }
-  // For .rad or unknown Spark-native binary formats, preserve rawBytes so Spark SplatMesh can load directly
+function wrapRawSplatBytes(bytes: Uint8Array, fileName: string): GaussianSplatData {
+  // Pass raw .spz/.ply/.rad bytes straight to SparkSplatObject (WASM Worker decode, zero main-thread parsing)
   return {
     count: 0,
     positions: new Float32Array(0),
@@ -334,7 +272,7 @@ async function parseSplatAsset(
 
 /**
  * Load a Scene Dataset v2 (`dataset.json` + Parquet/JSON tracks + SPZ/PLY + GLB + env_lighting.json + video)
- * from a VirtualFileMap. Supports both canonical Python `v2d_dataset` manifests and legacy-v2 `assets.*` manifests.
+ * from a VirtualFileMap.
  */
 export async function loadDatasetV2FromFileMap(
   files: VirtualFileMap,
@@ -347,15 +285,11 @@ export async function loadDatasetV2FromFileMap(
   const manifest = JSON.parse(jsonText) as DatasetV2Manifest;
   const numFrames = Math.max(1, manifest.num_frames || 1);
   const fps = manifest.fps || 30;
-  const worldUp: 'y' | 'z' =
-    manifest.world_up === 'z' || manifest.world_up === 'z_up' ? 'z' : 'y';
+  const worldUp: 'y' | 'z' = manifest.world_up === 'z_up' ? 'z' : 'y';
 
-  const rawCam = manifest.camera as
-    | ({ intrinsics?: CameraIntrinsics; coord_convention?: 'opencv' | 'opengl' } & Partial<CameraIntrinsics>)
-    | undefined;
+  const rawCam = manifest.camera;
   const intrinsics: CameraIntrinsics =
-    rawCam?.intrinsics ??
-    (rawCam && typeof rawCam.fx === 'number'
+    rawCam && typeof rawCam.fx === 'number'
       ? {
           fx: rawCam.fx,
           fy: rawCam.fy ?? rawCam.fx,
@@ -375,7 +309,7 @@ export async function loadDatasetV2FromFileMap(
           height: 720,
           near: 0.02,
           far: 80,
-        });
+        };
 
   let lighting: EnvLightingConfig = {
     dominantLight: {
@@ -393,7 +327,7 @@ export async function loadDatasetV2FromFileMap(
     iblPreset: 'studio',
   };
 
-  const envLightingPath = manifest.static_scene?.env_lighting ?? manifest.assets?.env_lighting;
+  const envLightingPath = manifest.static_scene?.env_lighting;
   if (envLightingPath) {
     const lightTxt = await files.getText(envLightingPath);
     if (lightTxt) {
@@ -450,7 +384,7 @@ export async function loadDatasetV2FromFileMap(
       for (let i = 0; i < Math.min(camRows.length, numFrames); i++) {
         const row = camRows[i];
         const f = typeof row.frame_index === 'number' ? Math.min(numFrames - 1, Math.max(0, row.frame_index)) : i;
-        const camRaw = poseRowToRowMajor16(row) ?? extractMatrix16(row, 'cam_to_world');
+        const camRaw = poseRowToRowMajor16(row);
         if (camRaw) {
           if (isOpenCvCam) {
             opencvCamToWorldToThreeMatrix(camRaw, worldUp, tmpMat);
@@ -472,7 +406,7 @@ export async function loadDatasetV2FromFileMap(
       for (let i = 0; i < Math.min(objRows.length, numFrames); i++) {
         const row = objRows[i];
         const f = typeof row.frame_index === 'number' ? Math.min(numFrames - 1, Math.max(0, row.frame_index)) : i;
-        const objRaw = poseRowToRowMajor16(row) ?? extractMatrix16(row, 'obj_to_world');
+        const objRaw = poseRowToRowMajor16(row);
         if (objRaw) {
           rigidRowMajorToThreeMatrix(objRaw, worldUp, tmpMat);
           objectMatrices.set(tmpMat.elements, f * 16);
@@ -545,58 +479,9 @@ export async function loadDatasetV2FromFileMap(
         projectedObject2D[f * 3 + 2] = Math.min(0.22, Math.max(0.03, (0.075 * intrinsics.fx) / (Math.max(0.2, proj.depth) * intrinsics.width)));
       }
     }
-  } else {
-    // Legacy-v2 combined `trajectories.parquet`
-    const trajPath = manifest.assets?.trajectories ?? 'trajectories.parquet';
-    const trajRows = await readTableRows(files, trajPath);
-    if (trajRows) {
-      for (let i = 0; i < Math.min(trajRows.length, numFrames); i++) {
-        const row = trajRows[i];
-        const f = typeof row.frame === 'number' ? Math.min(numFrames - 1, Math.max(0, row.frame)) : i;
-
-        const camRaw = extractMatrix16(row, 'cam_to_world') ?? extractMatrix16(row, 'camera');
-        if (camRaw) {
-          if (isOpenCvCam) {
-            opencvCamToWorldToThreeMatrix(camRaw, worldUp, tmpMat);
-          } else {
-            rigidRowMajorToThreeMatrix(camRaw, worldUp, tmpMat);
-          }
-          cameraMatrices.set(tmpMat.elements, f * 16);
-          cameraValid[f] = row.camera_valid === false ? 0 : 1;
-        }
-
-        const objRaw = extractMatrix16(row, 'obj_to_world') ?? extractMatrix16(row, 'object');
-        if (objRaw) {
-          rigidRowMajorToThreeMatrix(objRaw, worldUp, tmpMat);
-          objectMatrices.set(tmpMat.elements, f * 16);
-        }
-
-        objectStatus[f] = parseStatusValue(row.tracking_status ?? row.status);
-        reprojectionErrorPx[f] = Number(row.reprojection_error_px ?? row.reproj_err_px ?? 1.5);
-
-        const lw = extractMatrix16(row, 'left_hand_wrist') ?? extractMatrix16(row, 'left_wrist');
-        if (lw && row.left_hand_valid !== false) {
-          rigidRowMajorToThreeMatrix(lw, worldUp, tmpMat);
-          leftHandWristMatrices.set(tmpMat.elements, f * 16);
-          leftHandValid[f] = 1;
-          buildArticulatedHandJoints(tmpMat, 'left', Number(row.left_grasp ?? 0.3), leftHandJoints, f * 63);
-        }
-        const rw = extractMatrix16(row, 'right_hand_wrist') ?? extractMatrix16(row, 'right_wrist');
-        if (rw && row.right_hand_valid !== false) {
-          rigidRowMajorToThreeMatrix(rw, worldUp, tmpMat);
-          rightHandWristMatrices.set(tmpMat.elements, f * 16);
-          rightHandValid[f] = 1;
-          buildArticulatedHandJoints(tmpMat, 'right', Number(row.right_grasp ?? 0.5), rightHandJoints, f * 63);
-        }
-
-        projectedObject2D[f * 3 + 0] = Number(row.proj_u_norm ?? 0.5);
-        projectedObject2D[f * 3 + 1] = Number(row.proj_v_norm ?? 0.5);
-        projectedObject2D[f * 3 + 2] = Number(row.proj_r_norm ?? 0.07);
-      }
-    }
   }
 
-  // Contacts table (supports both v2d_dataset JSON/Parquet and legacy contacts.parquet)
+  // Contacts table (canonical v2d_dataset JSON/Parquet)
   const graspMask = new Uint8Array(numFrames);
   const penetrationMmPerFrame = new Float32Array(numFrames);
   const contactGapMmPerFrame = new Float32Array(numFrames);
@@ -606,7 +491,7 @@ export async function loadDatasetV2FromFileMap(
   const cSdf: number[] = [];
   const cSide: number[] = [];
 
-  const contactsPath = tracksSpec?.contacts ?? manifest.assets?.contacts;
+  const contactsPath = tracksSpec?.contacts;
   const cRows = await readTableRows(files, contactsPath);
   if (cRows) {
     const byFrame = new Map<number, Record<string, unknown>[]>();
@@ -628,50 +513,38 @@ export async function loadDatasetV2FromFileMap(
       let sumGap = 0;
       let activeRows = 0;
       for (const item of list) {
-        if (item.target_points_json !== undefined) {
-          // Canonical Python v2d_dataset contact row (one row per hand per frame)
-          if (!item.active) continue;
-          activeRows++;
-          const sideCode = item.side === 'left' ? 0 : 1;
-          const pen = Number(item.penetration_mm ?? 0);
-          const gap = Number(item.gap_mm ?? 0);
-          maxPen = Math.max(maxPen, pen);
-          sumGap += gap;
-          let pts: number[][] = [];
-          let norms: number[][] = [];
-          try {
-            pts = typeof item.target_points_json === 'string'
-              ? (JSON.parse(item.target_points_json) as number[][])
-              : (item.target_points_json as number[][]);
-          } catch {
-            pts = [];
-          }
-          try {
-            norms = typeof item.normal_vectors_json === 'string'
-              ? (JSON.parse(item.normal_vectors_json) as number[][])
-              : (item.normal_vectors_json as number[][]);
-          } catch {
-            norms = [];
-          }
-          for (let k = 0; k < pts.length; k++) {
-            const p = pts[k];
-            const n = norms[k] ?? [0, 1, 0];
-            vPos.set(Number(p[0] ?? 0), Number(p[1] ?? 0), Number(p[2] ?? 0)).applyMatrix4(objM);
-            vNorm.set(Number(n[0] ?? 0), Number(n[1] ?? 1), Number(n[2] ?? 0)).applyMatrix3(rotM).normalize();
-            cPos.push(vPos.x, vPos.y, vPos.z);
-            cNorm.push(vNorm.x, vNorm.y, vNorm.z);
-            cSdf.push(pen > 0 ? -pen : gap);
-            cSide.push(sideCode);
-          }
-        } else {
-          activeRows++;
-          cPos.push(Number(item.x ?? 0), Number(item.y ?? 0), Number(item.z ?? 0));
-          cNorm.push(Number(item.nx ?? 0), Number(item.ny ?? 1), Number(item.nz ?? 0));
-          const sdf = Number(item.signed_distance_mm ?? item.gap_mm ?? 0);
-          cSdf.push(sdf);
-          cSide.push(item.hand === 'left' || item.hand_side === 0 ? 0 : 1);
-          if (sdf < 0) maxPen = Math.max(maxPen, -sdf);
-          sumGap += Math.abs(sdf);
+        if (!item.active || item.target_points_json === undefined) continue;
+        activeRows++;
+        const sideCode = item.side === 'left' ? 0 : 1;
+        const pen = Number(item.penetration_mm ?? 0);
+        const gap = Number(item.gap_mm ?? 0);
+        maxPen = Math.max(maxPen, pen);
+        sumGap += gap;
+        let pts: number[][] = [];
+        let norms: number[][] = [];
+        try {
+          pts = typeof item.target_points_json === 'string'
+            ? (JSON.parse(item.target_points_json) as number[][])
+            : (item.target_points_json as number[][]);
+        } catch {
+          pts = [];
+        }
+        try {
+          norms = typeof item.normal_vectors_json === 'string'
+            ? (JSON.parse(item.normal_vectors_json) as number[][])
+            : (item.normal_vectors_json as number[][]);
+        } catch {
+          norms = [];
+        }
+        for (let k = 0; k < pts.length; k++) {
+          const p = pts[k];
+          const n = norms[k] ?? [0, 1, 0];
+          vPos.set(Number(p[0] ?? 0), Number(p[1] ?? 0), Number(p[2] ?? 0)).applyMatrix4(objM);
+          vNorm.set(Number(n[0] ?? 0), Number(n[1] ?? 1), Number(n[2] ?? 0)).applyMatrix3(rotM).normalize();
+          cPos.push(vPos.x, vPos.y, vPos.z);
+          cNorm.push(vNorm.x, vNorm.y, vNorm.z);
+          cSdf.push(pen > 0 ? -pen : gap);
+          cSide.push(sideCode);
         }
       }
       const addedCount = cPos.length / 3 - start;
@@ -693,7 +566,7 @@ export async function loadDatasetV2FromFileMap(
     contactGapMmPerFrame,
   };
 
-  // Optional rollouts (supports both manifest.rollouts map and manifest.assets.rollouts array)
+  // Optional rollouts
   const rollouts: RolloutTrajectory[] = [];
   const rolloutSpecs: Array<{ id: string; name: string; path: string }> = [];
   if (manifest.rollouts && typeof manifest.rollouts === 'object') {
@@ -702,9 +575,6 @@ export async function loadDatasetV2FromFileMap(
         rolloutSpecs.push({ id, name: id.replace(/_/g, ' '), path: rPath });
       }
     }
-  }
-  if (manifest.assets?.rollouts?.length) {
-    rolloutSpecs.push(...manifest.assets.rollouts);
   }
   for (const rSpec of rolloutSpecs) {
     try {
@@ -717,11 +587,7 @@ export async function loadDatasetV2FromFileMap(
       for (let i = 0; i < Math.min(rRows.length, numFrames); i++) {
         const row = rRows[i];
         const f = typeof row.frame_index === 'number' ? Math.min(numFrames - 1, Math.max(0, row.frame_index)) : i;
-        const raw =
-          poseRowToRowMajor16(row, 'object') ??
-          poseRowToRowMajor16(row) ??
-          extractMatrix16(row, 'obj_to_world') ??
-          extractMatrix16(row, 'object');
+        const raw = poseRowToRowMajor16(row, 'object') ?? poseRowToRowMajor16(row);
         if (raw) {
           rigidRowMajorToThreeMatrix(raw, worldUp, tmpMat);
           mats.set(tmpMat.elements, f * 16);
@@ -764,29 +630,23 @@ export async function loadDatasetV2FromFileMap(
     rollouts,
   };
 
-  // Resolve asset paths across both v2d_dataset and legacy-v2 schemas
+  // Resolve asset paths from canonical v2d_dataset manifest
   const primaryObject = manifest.objects?.[0];
   const staticGaussiansPath =
     manifest.static_scene?.gaussians_spz ??
     manifest.static_scene?.gaussians_ply ??
-    manifest.assets?.static_gaussians ??
     undefined;
   const objectGaussiansPath =
     primaryObject?.gaussians_spz ??
     primaryObject?.gaussians_ply ??
-    manifest.assets?.object_gaussians ??
     undefined;
   const objectMeshPath =
     primaryObject?.visual_glb ??
     primaryObject?.visual_obj ??
-    manifest.assets?.object_mesh ??
     undefined;
-  const visualMeshPath =
-    manifest.static_scene?.visual_mesh ?? manifest.assets?.visual_mesh ?? undefined;
-  const collisionMeshPath =
-    manifest.static_scene?.collision_mesh ?? manifest.assets?.collision_mesh ?? undefined;
-  const sourceVideoPath =
-    manifest.raw?.source_video ?? manifest.assets?.source_video ?? undefined;
+  const visualMeshPath = manifest.static_scene?.visual_mesh ?? undefined;
+  const collisionMeshPath = manifest.static_scene?.collision_mesh ?? undefined;
+  const sourceVideoPath = manifest.raw?.source_video ?? undefined;
 
   const blobUrls: string[] = [];
   const resolveAssetUrl = async (path?: string, mime?: string) => {
@@ -806,17 +666,7 @@ export async function loadDatasetV2FromFileMap(
   if (!staticSplatUrl && staticGaussiansPath) {
     const bytes = await files.getBytes(staticGaussiansPath);
     if (bytes) {
-      staticSplats = {
-        count: 0,
-        positions: new Float32Array(0),
-        scales: new Float32Array(0),
-        rotations: new Float32Array(0),
-        opacities: new Float32Array(0),
-        colors: new Float32Array(0),
-        shDegree: 0,
-        rawBytes: bytes,
-        fileName: staticSplatFileName ?? staticGaussiansPath,
-      };
+      staticSplats = wrapRawSplatBytes(bytes, staticSplatFileName ?? staticGaussiansPath);
     }
   }
 
@@ -824,17 +674,7 @@ export async function loadDatasetV2FromFileMap(
   if (!objectSplatUrl && objectGaussiansPath) {
     const bytes = await files.getBytes(objectGaussiansPath);
     if (bytes) {
-      objectSplats = {
-        count: 0,
-        positions: new Float32Array(0),
-        scales: new Float32Array(0),
-        rotations: new Float32Array(0),
-        opacities: new Float32Array(0),
-        colors: new Float32Array(0),
-        shDegree: 0,
-        rawBytes: bytes,
-        fileName: objectSplatFileName ?? objectGaussiansPath,
-      };
+      objectSplats = wrapRawSplatBytes(bytes, objectSplatFileName ?? objectGaussiansPath);
     }
   }
 
@@ -887,7 +727,7 @@ export async function loadDatasetV2FromFileMap(
   };
 
   return {
-    id: manifest.scene_id || manifest.dataset_id || 'dataset-v2',
+    id: manifest.dataset_id || 'dataset-v2',
     name:
       manifest.name ||
       (manifest.dataset_id ? manifest.dataset_id.replace(/_/g, ' ') : fallbackName),
@@ -926,13 +766,17 @@ export async function loadDatasetV2FromFileMap(
  */
 export async function loadDefaultSampleDataset(): Promise<LoadedSceneDataset> {
   const candidates: Array<{ url: string; label: string }> = [
-    { url: '/bakery_weigh_dough.h2s', label: 'Jianzhi: Bakery Weigh Dough (Real 420K 3DGS)' },
+    { url: '/bakery_cream_buns.h2s', label: 'Jianzhi: Bakery Cream Buns (Latest f03e24a6)' },
+    { url: '/kitchen_patterned_bowl.h2s', label: 'Jianzhi: Kitchen Patterned Bowl (Latest f03e24a6)' },
+    { url: '/bakery_weigh_dough.h2s', label: 'Jianzhi: Bakery Weigh Dough (Legacy)' },
     { url: '/sample_scene.h2s', label: 'Sample Scene Pack' },
   ];
   if (typeof window !== 'undefined') {
     const sceneParam = new URLSearchParams(window.location.search).get('scene');
     if (sceneParam === 'sample') {
       candidates.reverse();
+    } else if (sceneParam && /^[a-zA-Z0-9_-]+$/.test(sceneParam)) {
+      candidates.unshift({ url: `/${sceneParam}.h2s`, label: `Scene: ${sceneParam}` });
     }
   }
   for (const cand of candidates) {
@@ -950,8 +794,8 @@ export async function loadDefaultSampleDataset(): Promise<LoadedSceneDataset> {
 }
 
 /**
- * Load a local directory (from File System Access API or Drag-and-Drop) with automatic
- * detection of Scene Dataset v2 (`dataset.json`) vs Legacy Bundle (`manifest.json` + `result.npz`).
+ * Load a local directory (from File System Access API or Drag-and-Drop) as a Scene Dataset v2
+ * (`dataset.json`) or single `.spz` / `.ply` quick-preview.
  */
 export async function loadFromFileEntries(
   entries: Array<{ path: string; file: File }>,
@@ -963,24 +807,22 @@ export async function loadFromFileEntries(
   if (paths.includes('dataset.json')) {
     return loadDatasetV2FromFileMap(fileMap, folderName);
   }
-  if (paths.includes('manifest.json') || paths.includes('result.npz')) {
-    return loadLegacyBundle(fileMap, folderName);
-  }
 
-  // Single dropped .spz / .ply / .glb quick-preview mode!
+  // Single dropped .spz / .ply quick-preview mode!
   const splatPath = paths.find((p) => p.endsWith('.spz') || p.endsWith('.ply'));
   if (splatPath) {
     const base = await buildProceduralSampleScene();
     const bytes = await fileMap.getBytes(splatPath);
     if (bytes) {
-      base.staticSplats = await parseSplatAsset(bytes, splatPath, 'y');
+      base.staticSplats = wrapRawSplatBytes(bytes, splatPath);
+      base.staticSplatUrl = undefined;
       base.name = `${splatPath} (Quick Splat View)`;
     }
     return base;
   }
 
   throw new Error(
-    'Unrecognized folder format. Expected a Scene Dataset v2 (`dataset.json`) or legacy bundle (`manifest.json` + `result.npz`).',
+    'Unrecognized folder format. Expected a Scene Dataset v2 (`dataset.json`) or a `.spz`/`.ply` file.',
   );
 }
 

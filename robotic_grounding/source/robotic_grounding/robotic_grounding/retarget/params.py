@@ -218,20 +218,6 @@ SHARPA_TO_MANO_MAPPING = {
     ".*_pinky_tip_site": ("pinky4", 0.5, 0.1),
 }
 
-SHARPA_RELATIVE_FRAMES = [
-    # Target site: (root site, position cost, orientation cost)
-    (".*_thumb_tip_site", ".*_index_tip_site", 0.1, 0.0),
-    (".*_thumb_tip_site", ".*_middle_tip_site", 0.1, 0.0),
-    (".*_thumb_tip_site", ".*_ring_tip_site", 0.1, 0.0),
-    (".*_thumb_tip_site", ".*_pinky_tip_site", 0.1, 0.0),
-    (".*_index_tip_site", ".*_middle_tip_site", 0.1, 0.0),
-    (".*_index_tip_site", ".*_ring_tip_site", 0.1, 0.0),
-    (".*_index_tip_site", ".*_pinky_tip_site", 0.1, 0.0),
-    (".*_middle_tip_site", ".*_ring_tip_site", 0.1, 0.0),
-    (".*_middle_tip_site", ".*_pinky_tip_site", 0.1, 0.0),
-    (".*_ring_tip_site", ".*_pinky_tip_site", 0.1, 0.0),
-]
-
 #############################################################
 # IK parameters for Dex3 hand
 #############################################################

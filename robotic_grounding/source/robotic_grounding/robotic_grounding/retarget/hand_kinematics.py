@@ -36,7 +36,6 @@ from robotic_grounding.retarget.joint_limits import clamp_position_limits
 from robotic_grounding.retarget.params import (
     DEX3_TO_MANO_MAPPING,
     MANO_JOINTS_ORDER,
-    SHARPA_RELATIVE_FRAMES,
     SHARPA_TO_MANO_MAPPING,
     SHARPA_TO_MANO_ROTATION_OFFSET,
 )
@@ -52,34 +51,19 @@ class _FallbackRobotStub:
 class HandKinematics:
     """Base class for EMR/frax hand kinematics."""
 
-    def __init__(  # noqa: PLR0917
+    def __init__(
         self,
         side: Literal["right", "left"],
         robot_asset_path: str,
         source_model: Literal["mano"],
-        use_relative_frames: bool = False,
-        solver: str = "emr",
-        max_iter: int = 200,
-        frequency: float = 200.0,
-        frame_tasks_converged_threshold: float = 1e-6,
     ) -> None:
         """Initialize shared hand kinematics metadata."""
         self.side = side
         self.robot_asset_path = robot_asset_path
         self.source_model = source_model
-        self.use_relative_frames = use_relative_frames
-        self.solver = solver
-        self.max_iter = max_iter
-        self.frequency = frequency
-        self.dt = 1.0 / max(float(frequency), 1.0)
-        self.frame_tasks_converged_threshold = frame_tasks_converged_threshold
 
         self.source_joint_order = self.get_source_joint_order()
         self.target_to_source = self.get_target_to_source_mapping()
-        self.target_to_source_rel = self.get_target_to_source_rel()
-        self.frame_tasks: dict[str, Any] = {
-            name: None for name in self.target_to_source
-        }
         self.robot_finger_joint_names: dict[int, str] = {}
         self.robot_frame_names: dict[int, str] = {}
         self._pin_robot: Any | None = None
@@ -111,10 +95,6 @@ class HandKinematics:
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement this method."
         )
-
-    def get_target_to_source_rel(self) -> list[tuple[str, str, float, float]]:
-        """Get the source to target relative mapping."""
-        return []
 
     def get_base_source_joint(self) -> str:
         """Base source joint name for scaling."""
@@ -170,27 +150,17 @@ def _to_numpy(arr: Any) -> np.ndarray:
 class SharpaHandKinematics(HandKinematics):
     """EMR-backed Sharpa Wave hand kinematics (22 DoF + 6-DoF floating wrist)."""
 
-    def __init__(  # noqa: PLR0917
+    def __init__(
         self,
         side: Literal["right", "left"],
         robot_asset_path: str,
         source_model: Literal["mano"] = "mano",
-        use_relative_frames: bool = False,
-        solver: str = "emr",
-        max_iter: int = 200,
-        frequency: float = 200.0,
-        frame_tasks_converged_threshold: float = 1e-6,
     ) -> None:
         """Initialize Sharpa Wave kinematics with pure-NumPy 67-frame MJCF FK."""
         super().__init__(
             side=side,
             robot_asset_path=robot_asset_path,
             source_model=source_model,
-            use_relative_frames=use_relative_frames,
-            solver=solver,
-            max_iter=max_iter,
-            frequency=frequency,
-            frame_tasks_converged_threshold=frame_tasks_converged_threshold,
         )
         self._fk = get_sharpa_mjcf_fk(side)
         self.robot_finger_joint_names = {
@@ -225,18 +195,6 @@ class SharpaHandKinematics(HandKinematics):
         return {
             k.replace(".*", self.side): v for k, v in SHARPA_TO_MANO_MAPPING.items()
         }
-
-    def get_target_to_source_rel(self) -> list[tuple[str, str, float, float]]:
-        """Source-to-target relative mapping."""
-        return [
-            (
-                entry[0].replace(".*", self.side),
-                entry[1].replace(".*", self.side),
-                entry[2],
-                entry[3],
-            )
-            for entry in SHARPA_RELATIVE_FRAMES
-        ]
 
     def get_frame_rotation_correction(self, frame_name: str) -> np.ndarray:
         """Apply SHARPA_TO_MANO_ROTATION_OFFSET for wrist frame alignment."""
@@ -350,23 +308,18 @@ class Dex3HandKinematics(HandKinematics):
         robot_asset_path: str,
         package_dirs: Optional[list[str]] = None,
         source_model: Literal["mano"] = "mano",
-        use_relative_frames: bool = False,
-        solver: str = "frax",
         max_iter: int = 100,
         frequency: float = 100.0,
-        frame_tasks_converged_threshold: float = 1e-6,
     ) -> None:
         """Initialize Dex3 hand kinematics backed by frax + ElastiQP."""
         self.package_dirs = package_dirs or []
+        self.max_iter = max_iter
+        self.frequency = frequency
+        self.dt = 1.0 / max(float(frequency), 1.0)
         super().__init__(
             side=side,
             robot_asset_path=robot_asset_path,
             source_model=source_model,
-            use_relative_frames=use_relative_frames,
-            solver=solver,
-            max_iter=max_iter,
-            frequency=frequency,
-            frame_tasks_converged_threshold=frame_tasks_converged_threshold,
         )
         self._fk = get_urdf_fk(self.robot_asset_path, floating_base=True)
         self.robot_finger_joint_names = {

@@ -275,8 +275,6 @@ def main():
 
         out_dir = _Path(args_cli.output_dir)
         expected_mp4 = out_dir / "clip_0000.mp4"
-        if not expected_mp4.is_file():
-            expected_mp4 = out_dir / "rl-video-step-0.mp4"
         if expected_mp4.is_file() and expected_mp4.stat().st_size > 0:
             marker = _Path(args_cli.success_marker)
             marker.parent.mkdir(parents=True, exist_ok=True)

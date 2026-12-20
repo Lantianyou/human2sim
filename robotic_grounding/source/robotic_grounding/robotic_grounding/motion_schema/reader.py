@@ -309,10 +309,6 @@ def load_motion_data_parquet(
         data.get("robot_joint_positions", [None])[0], device=device
     )
 
-    # `file_joint_names` is the legacy attribute used by tracking_command.py
-    # for joint reordering; we alias it to robot_joint_names.
-    md.file_joint_names = md.robot_joint_names or None
-
     # ---- End-effector frames ---------------------------------------------
     ee_link_names = list(data.get("ee_link_names", [[]])[0] or [])
     md.ee_link_names = ee_link_names or None

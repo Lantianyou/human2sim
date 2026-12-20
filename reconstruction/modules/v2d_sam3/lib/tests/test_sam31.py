@@ -487,14 +487,93 @@ def test_tracker_prompts_prepopulate_cached_frame_outputs():
     assert set(out[2].keys()) == {0, 1, 2, 3}
 
 
-def test_container_uv_alias_routes_v2d_sam2_to_v2d_sam3(tmp_path: Path, monkeypatch):
+def test_container_uv_alias_routes_v2d_sam3_to_recon_core(tmp_path: Path, monkeypatch):
     container = _load_module("test_v2d_docker_container", MODULES_DIR / "v2d_docker" / "container.py")
-    sam3_py = tmp_path / "v2d_sam3" / "bin" / "python"
-    sam3_py.parent.mkdir(parents=True)
-    sam3_py.write_text("#!/bin/sh\n")
+    core_py = tmp_path / "recon_core" / "bin" / "python"
+    core_py.parent.mkdir(parents=True)
+    core_py.write_text("#!/bin/sh\n")
 
     monkeypatch.setenv("V2D_UV_ENV_ROOT", str(tmp_path))
     monkeypatch.delenv("V2D_UV_ENV_MAP", raising=False)
 
-    resolved = container._resolve_uv_python("v2d_sam2")
-    assert resolved == (sam3_py, tmp_path / "v2d_sam3")
+    resolved = container._resolve_uv_python("v2d_sam3")
+    assert resolved == (core_py, tmp_path / "recon_core")
+
+
+def test_pcs_text_disambiguates_multiple_instances_by_hand_proximity():
+    stubs, _Prompt, _Box, _Point = _make_video_to_masks_stubs()
+    vtm = _load_module("test_sam3_hand_prox", SAM3_LIB_DIR / "video_to_masks.py", stubs)
+
+    h, w = 100, 100
+    # Instance 0: far background bowl (top-left) with higher raw confidence (0.95)
+    far_mask = np.zeros((h, w), dtype=bool)
+    far_mask[5:20, 5:20] = True
+    # Instance 1: held bowl (bottom-right) right next to hand anchors (0.80)
+    near_mask = np.zeros((h, w), dtype=bool)
+    near_mask[70:90, 70:90] = True
+
+    obj_prompt = _Prompt(frame_index=0, object_id=1, text="bowl")
+    left_hand_prompt = _Prompt(
+        frame_index=0,
+        object_id=2,
+        points=[_Point(68.0, 80.0), _Point(10.0, 10.0)],
+        point_labels=[1, 0],  # negative point near far_mask must be ignored
+    )
+    right_hand_prompt = _Prompt(
+        frame_index=0,
+        object_id=3,
+        box=_Box(x0=88.0, y0=75.0, x1=96.0, y1=85.0),
+    )
+
+    anchors = vtm._collect_hand_anchor_points(
+        all_prompts=[obj_prompt, left_hand_prompt, right_hand_prompt],
+        target_object_id=1,
+        target_frame_index=0,
+        prompts_path="prompts.json",
+        width=w,
+        height=h,
+    )
+    assert anchors is not None
+    assert anchors.shape == (2, 2)
+
+    best_idx, reason = vtm._select_pcs_instance(
+        init_ids=[10, 11],
+        init_masks=[far_mask, near_mask],
+        init_probs=[0.95, 0.80],
+        kind="text",
+        prompt=obj_prompt,
+        width=w,
+        height=h,
+        anchor_points=anchors,
+    )
+    assert best_idx == 1
+    assert "hand_dist=" in reason
+
+    # Without sibling hand anchors, fall back to raw highest confidence (instance 0).
+    fallback_idx, fallback_reason = vtm._select_pcs_instance(
+        init_ids=[10, 11],
+        init_masks=[far_mask, near_mask],
+        init_probs=[0.95, 0.80],
+        kind="text",
+        prompt=obj_prompt,
+        width=w,
+        height=h,
+        anchor_points=None,
+    )
+    assert fallback_idx == 0
+    assert fallback_reason.startswith("prob=0.950")
+
+    # Very low-confidence noise right next to hand should still lose to a strong nearby candidate.
+    noise_mask = np.zeros((h, w), dtype=bool)
+    noise_mask[78:82, 66:70] = True
+    noisy_idx, _ = vtm._select_pcs_instance(
+        init_ids=[10, 11],
+        init_masks=[noise_mask, near_mask],
+        init_probs=[0.10, 0.80],
+        kind="text",
+        prompt=obj_prompt,
+        width=w,
+        height=h,
+        anchor_points=anchors,
+    )
+    assert noisy_idx == 1

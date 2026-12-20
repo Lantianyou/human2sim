@@ -70,10 +70,6 @@ class WholeBodyKinematics:
         self,
         config: RobotRetargetConfig,
         *,
-        solver: str = "emr",
-        max_iter: int = 200,
-        frequency: float = 200.0,
-        frame_tasks_converged_threshold: float = 1e-6,
         self_collision: bool = True,
         floor: bool = True,
         window_repair: bool = False,
@@ -101,11 +97,6 @@ class WholeBodyKinematics:
         self.robot_asset_path = str(config.urdf_path)
         self.package_dirs = [str(p) for p in config.package_dirs]
         self.source_model = config.source_model
-        self.solver = solver
-        self.max_iter = max_iter
-        self.frequency = frequency
-        self.dt = 1.0 / max(float(frequency), 1.0)
-        self.frame_tasks_converged_threshold = frame_tasks_converged_threshold
         self.self_collision = bool(self_collision)
         self.floor = bool(floor)
         self.window_repair = bool(window_repair)

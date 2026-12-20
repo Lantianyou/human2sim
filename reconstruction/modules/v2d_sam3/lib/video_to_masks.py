@@ -528,6 +528,129 @@ def _add_mask_prompt(
     )
 
 
+def _collect_hand_anchor_points(
+    all_prompts: list,
+    target_object_id: int,
+    target_frame_index: int,
+    prompts_path: str,
+    width: int,
+    height: int,
+    max_frame_delta: int = 15,
+) -> np.ndarray | None:
+    """Collect 2D pixel anchor points from sibling tracker/hand prompts near ``target_frame_index``.
+
+    Used to disambiguate multi-instance text prompts (e.g., multiple bowls on a
+    table/sink) toward the instance actively manipulated by the hands.
+    """
+    candidates_by_delta: list[tuple[int, list[tuple[float, float]]]] = []
+    for p in all_prompts:
+        if int(p.object_id) == int(target_object_id):
+            continue
+        delta = abs(int(p.frame_index) - int(target_frame_index))
+        if delta > max_frame_delta:
+            continue
+        pts: list[tuple[float, float]] = []
+        if getattr(p, "points", None):
+            labels = getattr(p, "point_labels", None)
+            for idx, pt in enumerate(p.points):
+                if labels is None or idx >= len(labels) or int(labels[idx]) > 0:
+                    pts.append((float(pt.x), float(pt.y)))
+        elif getattr(p, "box", None) is not None:
+            b = p.box
+            cx = 0.5 * (float(b.x0) + float(b.x1))
+            cy = 0.5 * (float(b.y0) + float(b.y1))
+            pts.append((cx, cy))
+        elif getattr(p, "mask_path", None):
+            try:
+                m = _load_prompt_mask(
+                    _resolve_prompt_mask_path(p.mask_path, prompts_path),
+                    width=width,
+                    height=height,
+                )
+                ys, xs = np.nonzero(m > 0)
+                if len(xs):
+                    pts.append((float(xs.mean()), float(ys.mean())))
+            except Exception:
+                pass
+        if pts:
+            candidates_by_delta.append((delta, pts))
+
+    if not candidates_by_delta:
+        return None
+    best_delta = min(d for d, _ in candidates_by_delta)
+    chosen = [pt for d, pts in candidates_by_delta if d == best_delta for pt in pts]
+    return np.asarray(chosen, dtype=np.float64) if chosen else None
+
+
+def _min_mask_distance_px(mask: np.ndarray, anchor_points: np.ndarray) -> float:
+    """Exact minimum Euclidean distance (in pixels) from ``anchor_points`` to foreground of ``mask``."""
+    fg = mask > 0
+    if not np.any(fg):
+        return float("inf")
+    h, w = fg.shape[:2]
+    if hasattr(cv2, "distanceTransform") and hasattr(cv2, "DIST_L2"):
+        dist_map = cv2.distanceTransform((~fg).astype(np.uint8), cv2.DIST_L2, 5)
+        xs = np.clip(np.round(anchor_points[:, 0]).astype(np.int64), 0, w - 1)
+        ys = np.clip(np.round(anchor_points[:, 1]).astype(np.int64), 0, h - 1)
+        return float(dist_map[ys, xs].min())
+    ys, xs = np.nonzero(fg)
+    dx = xs[:, None].astype(np.float64) - anchor_points[None, :, 0]
+    dy = ys[:, None].astype(np.float64) - anchor_points[None, :, 1]
+    return float(np.hypot(dx, dy).min())
+
+
+def _select_pcs_instance(
+    init_ids: list[int],
+    init_masks: list[np.ndarray],
+    init_probs: list[float] | None,
+    kind: str,
+    prompt,
+    width: int,
+    height: int,
+    anchor_points: np.ndarray | None = None,
+) -> tuple[int, str]:
+    """Select the best SAM 3.1 PCS instance, preferring hand-proximal candidates on text ties."""
+    if kind == "box":
+        b = prompt.box
+        scores = [
+            _mask_box_iou(init_masks[i], b.x0, b.y0, b.x1, b.y1)
+            for i in range(len(init_ids))
+        ]
+        best_idx = int(np.argmax(scores))
+        return best_idx, f"box_iou={scores[best_idx]:.3f}"
+
+    if kind == "text" and len(init_ids) > 1 and anchor_points is not None and len(anchor_points) > 0:
+        diag = max(float(np.hypot(width, height)), 1.0)
+        has_probs = init_probs is not None and len(init_probs) == len(init_ids)
+        combined_scores: list[float] = []
+        dists_px: list[float] = []
+        for i in range(len(init_ids)):
+            area = int((init_masks[i] > 0).sum())
+            if area == 0:
+                combined_scores.append(-1.0)
+                dists_px.append(float("inf"))
+                continue
+            d_px = _min_mask_distance_px(init_masks[i], anchor_points)
+            dists_px.append(d_px)
+            prob = float(init_probs[i]) if has_probs else 1.0
+            prox = float(np.exp(-(d_px / diag) / 0.08))
+            combined_scores.append(prob * (0.25 + 0.75 * prox))
+        best_idx = int(np.argmax(combined_scores))
+        prob_str = f"{init_probs[best_idx]:.3f}" if has_probs else "n/a"
+        return best_idx, (
+            f"prob={prob_str}, hand_dist={dists_px[best_idx]:.1f}px, "
+            f"score={combined_scores[best_idx]:.3f}"
+        )
+
+    if init_probs is not None and len(init_probs) == len(init_ids):
+        best_idx = int(np.argmax(init_probs))
+        return best_idx, f"prob={init_probs[best_idx]:.3f}"
+
+    areas = [float((init_masks[i] > 0).sum()) for i in range(len(init_ids))]
+    best_idx = int(np.argmax(areas))
+    return best_idx, f"area={int(areas[best_idx])}"
+
+
 def _run_pcs_prompt(
     predictor,
     resource: str | list[Image.Image],
@@ -536,6 +659,7 @@ def _run_pcs_prompt(
     width: int,
     height: int,
     output_prob_thresh: float,
+    anchor_points: np.ndarray | None = None,
 ) -> dict[int, np.ndarray]:
     """Run SAM 3.1 PCS (text or box exemplar) for a single target object_id."""
     thresholds = [output_prob_thresh]
@@ -576,25 +700,22 @@ def _run_pcs_prompt(
                 continue
 
             # Select the single best tracked instance matching this prompt.
-            if kind == "box":
-                b = prompt.box
-                scores = [
-                    _mask_box_iou(init_masks[i], b.x0, b.y0, b.x1, b.y1)
-                    for i in range(len(init_ids))
-                ]
-                best_idx = int(np.argmax(scores))
-            elif init_probs is not None and len(init_probs) == len(init_ids):
-                best_idx = int(np.argmax(init_probs))
-            else:
-                areas = [float((init_masks[i] > 0).sum()) for i in range(len(init_ids))]
-                best_idx = int(np.argmax(areas))
+            best_idx, sel_note = _select_pcs_instance(
+                init_ids=init_ids,
+                init_masks=init_masks,
+                init_probs=init_probs,
+                kind=kind,
+                prompt=prompt,
+                width=width,
+                height=height,
+                anchor_points=anchor_points,
+            )
 
             selected_internal_id = init_ids[best_idx]
             seed_mask = (init_masks[best_idx] > 0).astype(np.uint8) * 255
-            prob_str = f"{init_probs[best_idx]:.3f}" if init_probs is not None else "n/a"
             print(
                 f"  SAM 3.1 PCS ({kind}, obj_id={prompt.object_id}, thresh={thresh:.2f}): "
-                f"selected internal_id={selected_internal_id} of {len(init_ids)} (prob={prob_str})"
+                f"selected internal_id={selected_internal_id} of {len(init_ids)} ({sel_note})"
             )
 
             frames_out: dict[int, np.ndarray] = {prompt.frame_index: seed_mask}
@@ -853,6 +974,18 @@ def video_to_masks(
     obj_frames: dict[int, dict[int, np.ndarray]] = {}
     with torch.inference_mode():
         for prompt, kind in pcs_prompts:
+            anchor_points = (
+                _collect_hand_anchor_points(
+                    all_prompts=prompts.prompts,
+                    target_object_id=int(prompt.object_id),
+                    target_frame_index=int(prompt.frame_index),
+                    prompts_path=prompts_path,
+                    width=width,
+                    height=height,
+                )
+                if kind == "text"
+                else None
+            )
             obj_frames[int(prompt.object_id)] = _run_pcs_prompt(
                 predictor=predictor,
                 resource=resource,
@@ -861,6 +994,7 @@ def video_to_masks(
                 width=width,
                 height=height,
                 output_prob_thresh=output_prob_thresh,
+                anchor_points=anchor_points,
             )
 
         if tracker_prompts:

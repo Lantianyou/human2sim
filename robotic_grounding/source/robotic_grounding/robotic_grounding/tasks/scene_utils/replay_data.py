@@ -261,8 +261,8 @@ def load_replay_trajectory(
         md = load_motion_data_parquet(resolved)
         if md.schema_version != SCHEMA_VERSION:
             raise ValueError(
-                f"Unsupported motion schema version: {md.schema_version!r}. "
-                f"Run scripts/motion_schema/migrate_to_v1.py to upgrade."
+                f"Unsupported motion schema version: {md.schema_version!r} "
+                f"(expected {SCHEMA_VERSION!r}). Re-retarget the sequence to produce motion_v1."
             )
         md = md.trim(start_frame, end_frame)
         return _motion_v1_to_replay(md)
@@ -284,6 +284,5 @@ def load_replay_trajectory(
         return _sharpa_to_dual_hand(data)
 
     raise ValueError(
-        "Unsupported replay schema. Expected motion_v1 (run migrate_to_v1.py on "
-        "legacy G1/Dex3 parquets) or ManoSharpaData."
+        "Unsupported replay schema. Expected motion_v1 or ManoSharpaData."
     )
