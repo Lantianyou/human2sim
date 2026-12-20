@@ -296,6 +296,9 @@ def _has_files(directory: str) -> bool:
 
 
 def _step(label: str, done: bool) -> bool:
+    if os.environ.get("V2D_FORCE_STEPS", "").strip().lower() in {"1", "true", "yes"}:
+        print(f"  [run ] {label} (forced)")
+        return False
     if done:
         print(f"  [skip] {label}")
         return True

@@ -34,14 +34,30 @@ OPEN_LOOP_EVAL_BOOTSTRAP = (
 )
 
 
+_HOST_POLLUTION_UNSET: tuple[str, ...] = (
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "LD_PRELOAD",
+    "CONDA_PREFIX",
+    "VIRTUAL_ENV",
+)
+
+
 def _command(
     argv: Iterable[str | Path],
     *,
     cwd: Path,
     label: str,
     env: dict[str, str] | None = None,
+    unset_env: tuple[str, ...] = (),
 ) -> Command:
-    return Command(tuple(str(value) for value in argv), cwd, label, env or {})
+    return Command(
+        tuple(str(value) for value in argv),
+        cwd,
+        label,
+        env or {},
+        unset_env,
+    )
 
 
 def _container_command(
@@ -59,6 +75,9 @@ def _container_command(
         "--run-data",
         config.run_root,
     ]
+    container_name = config.runtime.get("container_name")
+    if container_name:
+        prefix.extend(("--container-name", str(container_name)))
     if config.has_input("mano_dir"):
         prefix.extend(("--mano-dir", config.input_path("mano_dir")))
     if config.has_input("rl_checkpoint"):
@@ -75,15 +94,45 @@ def _container_env(config: E2EConfig) -> list[str]:
     ]
 
 
-def _uv_env_python(config: E2EConfig, env_name: str) -> Path:
-    return config.uv_env_root / env_name / "bin" / "python"
-
-
-def _uv_runtime_env(config: E2EConfig) -> dict[str, str]:
-    return {
-        "V2D_RUNTIME": "uv",
-        "V2D_UV_ENV_ROOT": str(config.uv_env_root),
+_RECON_CORE_ENV_NAME = "recon_core"
+_RECON_CORE_MODULES = frozenset(
+    {
+        "v2d_host",
+        "v2d_anycalib",
+        "v2d_depth_pro2",
+        "v2d_geocalib",
+        "v2d_sam3",
+        "v2d_sam2",
+        "v2d_egomatrix",
+        "v2d_task_library_loader",
     }
+)
+
+
+def _uv_env_python(config: E2EConfig, env_name: str) -> Path:
+    dedicated = config.uv_env_root / env_name / "bin" / "python"
+    if env_name in _RECON_CORE_MODULES and not dedicated.is_file():
+        return config.uv_env_root / _RECON_CORE_ENV_NAME / "bin" / "python"
+    return dedicated
+
+
+def _v2d_runtime_env(
+    config: E2EConfig, *, include_gpu: bool = True
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    gpu = str(config.runtime["gpu"])
+    if config.runtime_backend == "uv":
+        env = {
+            "V2D_RUNTIME": "uv",
+            "V2D_UV_ENV_ROOT": str(config.uv_env_root),
+        }
+        if include_gpu:
+            env["CUDA_VISIBLE_DEVICES"] = gpu
+        return env, _HOST_POLLUTION_UNSET
+    env = {"V2D_RUNTIME": "docker"}
+    if include_gpu:
+        env["V2D_DOCKER_GPU"] = gpu
+        env["CUDA_VISIBLE_DEVICES"] = gpu
+    return env, ("V2D_UV_ENV_ROOT", *_HOST_POLLUTION_UNSET)
 
 
 def _uv_emr_env(config: E2EConfig) -> dict[str, str]:
@@ -188,6 +237,7 @@ def setup_stages(
     skip_reconstruction: bool = False,
 ) -> list[Stage]:
     """Build setup stages for reconstruction and robotic-grounding runtimes."""
+    setup_resources: dict[str, Any] = {"cpu": 8, "gpu": 0, "memory": "16Gi"}
     weight_command = [
         "bash",
         "scripts/download_ego_reconstruction_weights.sh",
@@ -196,14 +246,13 @@ def setup_stages(
     ]
 
     if config.runtime_backend == "uv":
-        uv_env = _uv_runtime_env(config)
+        uv_env, uv_unset = _v2d_runtime_env(config, include_gpu=False)
         uv_env["V2D_CLUSTER_ROOT"] = str(config.uv_env_root.parent)
         uv_setup_args: tuple[str, ...] = (
             (
                 "bash",
                 "scripts/setup_cluster_uv.sh",
-                "v2d_host",
-                "v2d_task_library_loader",
+                _RECON_CORE_ENV_NAME,
                 "v2d_retarget_emr",
             )
             if skip_reconstruction
@@ -215,6 +264,7 @@ def setup_stages(
                 cwd=RECONSTRUCTION_ROOT,
                 label="provision isolated uv virtualenvs",
                 env=uv_env,
+                unset_env=uv_unset,
             )
         ]
         if not skip_reconstruction:
@@ -226,6 +276,7 @@ def setup_stages(
                     cwd=RECONSTRUCTION_ROOT,
                     label="download ViDiHand2 + SAM 3.1 + GenIA reconstruction weights",
                     env=weight_env,
+                    unset_env=uv_unset,
                 )
             )
         stages = [
@@ -234,6 +285,9 @@ def setup_stages(
                 tuple(uv_commands),
                 inputs=(config.input_path("mano_dir"),),
                 description="provision isolated uv environments and reconstruction weights",
+                cache_policy="live",
+                resources=setup_resources,
+                runtime_profile=config.runtime_backend,
             )
         ]
         if config.rl_backend == "flash_chord":
@@ -249,6 +303,9 @@ def setup_stages(
                     ),
                     inputs=(config.input_path("mano_dir"),),
                     description="provision the local FlashCHORD uv environment",
+                    cache_policy="live",
+                    resources=setup_resources,
+                    runtime_profile=config.runtime_backend,
                 )
             )
         elif config.rl_backend == "virtuoso":
@@ -264,10 +321,14 @@ def setup_stages(
                     ),
                     inputs=(config.input_path("mano_dir"),),
                     description="provision the standalone Virtuoso uv environment",
+                    cache_policy="live",
+                    resources=setup_resources,
+                    runtime_profile=config.runtime_backend,
                 )
             )
         return stages
 
+    docker_v2d_env, docker_v2d_unset = _v2d_runtime_env(config, include_gpu=False)
     reconstruction_host = Stage(
         "setup.reconstruction-host",
         (
@@ -275,6 +336,8 @@ def setup_stages(
                 ("bash", "scripts/install_ego_reconstruction_packages.sh"),
                 cwd=RECONSTRUCTION_ROOT,
                 label="install reconstruction host wrappers",
+                env=docker_v2d_env,
+                unset_env=docker_v2d_unset,
             ),
             _command(
                 (
@@ -285,15 +348,22 @@ def setup_stages(
                 ),
                 cwd=RECONSTRUCTION_ROOT,
                 label="build ViDiHand2 + SAM 3.1 + GenIA reconstruction images",
+                env=docker_v2d_env,
+                unset_env=docker_v2d_unset,
             ),
             _command(
                 tuple(weight_command),
                 cwd=RECONSTRUCTION_ROOT,
                 label="download reconstruction weights",
+                env=docker_v2d_env,
+                unset_env=docker_v2d_unset,
             ),
         ),
         inputs=(config.input_path("mano_dir"),),
         description="install host wrappers, build reconstruction images, and fetch weights",
+        cache_policy="live",
+        resources=setup_resources,
+        runtime_profile=config.runtime_backend,
     )
     loader = Stage(
         "setup.reconstruction-loader",
@@ -309,6 +379,8 @@ def setup_stages(
                 ),
                 cwd=RECONSTRUCTION_ROOT,
                 label="install loader host wrapper",
+                env=docker_v2d_env,
+                unset_env=docker_v2d_unset,
             ),
             _command(
                 (
@@ -317,10 +389,15 @@ def setup_stages(
                 ),
                 cwd=RECONSTRUCTION_ROOT,
                 label="build reconstruction loader image",
+                env=docker_v2d_env,
+                unset_env=docker_v2d_unset,
             ),
         ),
         inputs=(config.input_path("mano_dir"),),
         description="install and build the reconstruction loader required by retargeting",
+        cache_policy="live",
+        resources=setup_resources,
+        runtime_profile=config.runtime_backend,
     )
     robotic_grounding = Stage(
         "setup.robotic-grounding",
@@ -341,6 +418,10 @@ def setup_stages(
         ),
         inputs=(config.input_path("mano_dir"),),
         description="build and start the reusable Robotic Grounding container",
+        cache_policy="live",
+        resources=setup_resources,
+        runtime_profile=config.runtime_backend,
+        image=f"robotic-grounding:{config.runtime['image_version']}",
     )
     stages = [loader, robotic_grounding] if skip_reconstruction else [
         reconstruction_host,
@@ -365,6 +446,10 @@ def setup_stages(
                 ),
                 inputs=(config.input_path("mano_dir"),),
                 description="build the FlashCHORD Newton/Warp RL image",
+                cache_policy="live",
+                resources=setup_resources,
+                runtime_profile=config.runtime_backend,
+                image=f"flash_chord:{config.runtime['image_version']}",
             )
         )
     elif config.rl_backend == "virtuoso":
@@ -380,6 +465,9 @@ def setup_stages(
                 ),
                 inputs=(config.input_path("mano_dir"),),
                 description="provision the standalone Virtuoso uv environment",
+                cache_policy="live",
+                resources=setup_resources,
+                runtime_profile=config.runtime_backend,
             )
         )
     return stages
@@ -387,11 +475,13 @@ def setup_stages(
 
 def doctor_stages(config: E2EConfig) -> list[Stage]:
     """Build preflight stages that validate the configured E2E runtimes."""
+    doctor_resources: dict[str, Any] = {"cpu": 2, "gpu": 0, "memory": "4Gi"}
     inputs: list[Path] = [config.input_path("mano_dir")]
     if config.has_input("isaac_groot_dir"):
         inputs.append(config.input_path("isaac_groot_dir"))
 
     if config.runtime_backend == "uv":
+        v2d_env, v2d_unset = _v2d_runtime_env(config, include_gpu=False)
         checks: list[Command] = [
             _command(("git", "lfs", "fsck"), cwd=REPO_ROOT, label="verify Git LFS objects"),
             _command(("nvidia-smi",), cwd=REPO_ROOT, label="verify NVIDIA GPU"),
@@ -409,7 +499,8 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                 ),
                 cwd=RECONSTRUCTION_ROOT,
                 label="verify v2d_host uv environment",
-                env=_uv_runtime_env(config),
+                env=v2d_env,
+                unset_env=v2d_unset,
             ),
             _command(
                 (
@@ -419,7 +510,8 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                 ),
                 cwd=RECONSTRUCTION_ROOT,
                 label="verify v2d_task_library_loader uv environment",
-                env=_uv_runtime_env(config),
+                env=v2d_env,
+                unset_env=v2d_unset,
             ),
             _command(
                 (
@@ -430,6 +522,7 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                 cwd=ROBOTIC_ROOT,
                 label="verify v2d_retarget_emr uv environment",
                 env=_uv_emr_env(config),
+                unset_env=_HOST_POLLUTION_UNSET,
             ),
         ]
         if config.rl_backend == "flash_chord":
@@ -476,6 +569,9 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                 tuple(checks),
                 inputs=tuple(inputs),
                 description="validate local tools, inputs, GPU, and isolated uv runtimes",
+                cache_policy="live",
+                resources=doctor_resources,
+                runtime_profile=config.runtime_backend,
             )
         ]
 
@@ -548,6 +644,9 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
             tuple(docker_checks),
             inputs=tuple(inputs),
             description="validate local tools, inputs, GPU, Docker, mounts, and runtimes",
+            cache_policy="live",
+            resources=doctor_resources,
+            runtime_profile=config.runtime_backend,
         )
     ]
 
@@ -636,11 +735,13 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
                 bundle / "scene_collision_mesh.obj",
             )
         )
+    v2d_env, v2d_unset = _v2d_runtime_env(config, include_gpu=True)
     command = _command(
         argv,
         cwd=RECONSTRUCTION_ROOT,
         label="reconstruct the egocentric video with " + ("EgoMatrix" if egomatrix else "2DGS"),
-        env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
+        env=v2d_env,
+        unset_env=v2d_unset,
     )
     return [
         Stage(
@@ -649,6 +750,15 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
             inputs=tuple(stage_inputs),
             outputs=tuple(stage_outputs),
             description="produce the ViPE4D SLAM- and gravity-aligned reconstruction bundle",
+            resources={
+                "cpu": 16,
+                "gpu": 1,
+                "gpu_id": int(config.runtime["gpu"]),
+                "memory": "64Gi",
+                "storage": "100Gi",
+            },
+            runtime_profile="v2d_reconstruct",
+            image=f"v2d_pipelines:{config.runtime['image_version']}",
         )
     ]
 
@@ -680,6 +790,8 @@ def simfoundry_stages(
     scene = scene.expanduser().resolve() if scene else root / "source"
     info = scene / "s11_sim/scene_objects_info.json"
     poses = scene / "s12_physics/pb_scene_poses.json"
+    sf_resources: dict[str, Any] = {"cpu": 8, "gpu": 0, "memory": "16Gi"}
+    sf_needs: tuple[str, ...] = ("simfoundry.generate",) if repo else ()
     stages = []
     if repo:
         repo = repo.expanduser().resolve()
@@ -703,20 +815,34 @@ def simfoundry_stages(
              "--include", "1b,2,3,4,5,6,7,8,10,11,12", "--", "visualize=false"),
             cwd=repo, label="run SimFoundry video reconstruction through physics settling",
             env={"CUDA_VISIBLE_DEVICES": str(config.runtime["gpu"])},
+            unset_env=("V2D_RUNTIME", "V2D_UV_ENV_ROOT", *_HOST_POLLUTION_UNSET),
         )
         stages.append(Stage(
             "simfoundry.generate", (*commands, command,),
             inputs=(launcher, repo / "scripts/cfg/real2sim_cfg.yaml", video),
             outputs=(info, poses, scene / "s4_frame", scene / "s11_sim/objects"),
             description="generate rigid assets with SimFoundry (may use remote VLMs)",
+            resources=sf_resources,
+            runtime_profile=config.runtime_backend,
         ))
 
     argv = [sys.executable, "-m", "tools.e2e.simfoundry", "--scene", scene]
     if not fixed:
         stages.append(Stage(
             "simfoundry.inventory",
-            (_command(argv, cwd=REPO_ROOT, label="list available props and instance names"),),
-            inputs=(info,), description="inspect SimFoundry objects without enabling collisions",
+            (
+                _command(
+                    argv,
+                    cwd=REPO_ROOT,
+                    label="list available props and instance names",
+                    unset_env=("V2D_RUNTIME", "V2D_UV_ENV_ROOT"),
+                ),
+            ),
+            inputs=(info,),
+            description="inspect SimFoundry objects without enabling collisions",
+            needs=sf_needs,
+            resources=sf_resources,
+            runtime_profile=config.runtime_backend,
         ))
         return stages
     if not math.isfinite(scale) or scale <= 0:
@@ -731,9 +857,20 @@ def simfoundry_stages(
         raise ValueError("--scene must point to the upstream scene directory, not the run root")
     stages.append(Stage(
         "simfoundry.compile",
-        (_command(argv, cwd=REPO_ROOT, label="register fixed props in the Vega motion frame"),),
-        inputs=(scene, info, poses, result, placement), outputs=(output,),
+        (
+            _command(
+                argv,
+                cwd=REPO_ROOT,
+                label="register fixed props in the Vega motion frame",
+                unset_env=("V2D_RUNTIME", "V2D_UV_ENV_ROOT"),
+            ),
+        ),
+        inputs=(scene, info, poses, result, placement),
+        outputs=(output,),
         description="compile selected stage 11 collision pieces at stage 12 settled poses",
+        needs=sf_needs,
+        resources=sf_resources,
+        runtime_profile=config.runtime_backend,
     ))
     return stages
 
@@ -843,6 +980,7 @@ def isaac_scene_usd_stage(config: E2EConfig) -> Stage | None:
         inputs.append(simfoundry_npz)
     elif static_mesh is not None:
         inputs.append(static_mesh)
+    v2d_env, v2d_unset = _v2d_runtime_env(config, include_gpu=False)
     return Stage(
         "scene.export_isaac_usd",
         (
@@ -850,12 +988,17 @@ def isaac_scene_usd_stage(config: E2EConfig) -> Stage | None:
                 (python_exe, "-c", export_code),
                 cwd=REPO_ROOT,
                 label="export unified Isaac Lab scene USD when v2d_dataset is installed",
-                env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
+                env=v2d_env,
+                unset_env=v2d_unset,
             ),
         ),
         inputs=tuple(inputs),
         outputs=(),
         description="emit optional unified isaac_scene.usd aligned to the Vega robot world",
+        cache_policy="live",
+        needs=("retarget.vega",),
+        resources={"cpu": 4, "gpu": 0, "memory": "16Gi"},
+        runtime_profile=config.runtime_backend,
     )
 
 
@@ -891,6 +1034,8 @@ def import_reconstruction_stages(config: E2EConfig) -> list[Stage]:
                 destination / relative for relative in RECONSTRUCTION_BUNDLE_FILES
             ),
             description="import a precomputed reconstruction bundle",
+            resources={"cpu": 4, "gpu": 0, "memory": "8Gi"},
+            runtime_profile="host",
         )
     ]
 
@@ -922,6 +1067,9 @@ def inspect_stages(config: E2EConfig) -> list[Stage]:
                 bundle / "threejs_scene/index.html",
             ),
             description="verify the reconstruction bundle before manual Three.js review",
+            needs=("reconstruct", "reconstruction.import"),
+            resources={"cpu": 2, "gpu": 0, "memory": "4Gi"},
+            runtime_profile="host",
         )
     ]
 
@@ -955,6 +1103,8 @@ def retarget_stages(
     loaded_runtime = loaded_host if use_uv else config.container_path("loaded")
     processed_runtime = processed_host if use_uv else config.processed_path(container=True)
     run_root_runtime = config.run_root if use_uv else config.container_path("run_root")
+    retarget_resources: dict[str, Any] = {"cpu": 8, "gpu": 0, "memory": "32Gi"}
+    retarget_image = f"robotic-grounding:{config.runtime['image_version']}"
     commands: list[Stage] = []
 
     def _retarget_command(
@@ -972,6 +1122,7 @@ def retarget_stages(
                 cwd=ROBOTIC_ROOT,
                 label=label,
                 env=env,
+                unset_env=_HOST_POLLUTION_UNSET,
             )
         env_prefix = list(_container_env(config))
         if extra_env:
@@ -987,6 +1138,7 @@ def retarget_stages(
         loader_python: str | Path = (
             _uv_env_python(config, "v2d_host") if use_uv else sys.executable
         )
+        loader_env, loader_unset = _v2d_runtime_env(config, include_gpu=False)
         prepare = Stage(
             "retarget.prepare",
             (
@@ -1024,12 +1176,17 @@ def retarget_stages(
                     ),
                     cwd=RECONSTRUCTION_ROOT,
                     label="load the reconstructed MANO and object data",
-                    env=_uv_runtime_env(config) if use_uv else None,
+                    env=loader_env,
+                    unset_env=loader_unset,
                 ),
             ),
             inputs=(bundle_host, config.input_path("mano_dir")),
             outputs=(loaded_host,),
             description="prepare and load the ego reconstruction dataset",
+            needs=("inspect.reconstruction",),
+            resources=retarget_resources,
+            runtime_profile=config.runtime_backend,
+            image=retarget_image,
         )
         commands.append(prepare)
     if "floating" in selected:
@@ -1083,6 +1240,10 @@ def retarget_stages(
             description=(
                 "retarget and publish the floating-hand motion, assets, and verification video"
             ),
+            needs=("retarget.prepare",),
+            resources=retarget_resources,
+            runtime_profile=config.runtime_backend,
+            image=retarget_image,
         )
         commands.append(floating)
 
@@ -1125,6 +1286,10 @@ def retarget_stages(
                     config.run_root / "vega_retarget_qa",
                 ),
                 description="retarget the reconstruction to the Vega whole-body embodiment",
+                needs=("retarget.floating",) if "floating" in selected else ("retarget.prepare",),
+                resources=retarget_resources,
+                runtime_profile=config.runtime_backend,
+                image=retarget_image,
             )
         )
         usd_stage = isaac_scene_usd_stage(config)
@@ -1141,6 +1306,13 @@ def simulate_stages(
 ) -> list[Stage]:
     """Build simulator smoke-test stages for the selected embodiment."""
     backend = rl_backend or config.rl_backend
+    sim_resources: dict[str, Any] = {
+        "cpu": 8,
+        "gpu": 1,
+        "gpu_id": int(config.runtime["gpu"]),
+        "memory": "32Gi",
+    }
+    sim_image = f"robotic-grounding:{config.runtime['image_version']}"
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
         robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
@@ -1185,6 +1357,10 @@ def simulate_stages(
                     (command,),
                     inputs=(motion_host, *scene_inputs),
                     description=f"verify the {name} standalone Virtuoso MuJoCo-Warp scene builds and steps",
+                    needs=(f"retarget.{name}",),
+                    resources=sim_resources,
+                    runtime_profile=backend,
+                    image=sim_image,
                 )
             )
             continue
@@ -1226,6 +1402,10 @@ def simulate_stages(
                     (command,),
                     inputs=(motion_host,),
                     description=f"verify the {name} FlashCHORD scene builds and steps",
+                    needs=(f"retarget.{name}",),
+                    resources=sim_resources,
+                    runtime_profile=backend,
+                    image=sim_image,
                 )
             )
             continue
@@ -1259,6 +1439,10 @@ def simulate_stages(
                 (command,),
                 inputs=(motion_host,),
                 description=f"verify the {name} task registers and advances",
+                needs=(f"retarget.{name}",),
+                resources=sim_resources,
+                runtime_profile=backend,
+                image=sim_image,
             )
         )
     return stages
@@ -1277,6 +1461,17 @@ def train_expert_stages(
     backend = rl_backend or config.rl_backend
     if backend == "virtuoso" and embodiment != "vega":
         raise ValueError("virtuoso requires --embodiment vega")
+    train_resources: dict[str, Any] = {
+        "cpu": 16,
+        "gpu": 1,
+        "gpu_id": int(config.runtime["gpu"]),
+        "memory": "64Gi",
+        "storage": "100Gi",
+    }
+    train_image = (
+        f"{'flash_chord' if backend == 'flash_chord' else 'robotic-grounding'}"
+        f":{config.runtime['image_version']}"
+    )
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
         robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
@@ -1319,6 +1514,10 @@ def train_expert_stages(
                     inputs=(motion_host, *scene_inputs),
                     outputs=(output_host,),
                     description=f"train the {name} standalone Virtuoso world-model policy",
+                    needs=(f"retarget.{name}",),
+                    resources=train_resources,
+                    runtime_profile=backend,
+                    image=train_image,
                 )
             )
             continue
@@ -1374,6 +1573,10 @@ def train_expert_stages(
                     inputs=(motion_host,),
                     outputs=(output_host,),
                     description=f"train the {name} FlashCHORD ({algo}) source expert",
+                    needs=(f"retarget.{name}",),
+                    resources=train_resources,
+                    runtime_profile=backend,
+                    image=train_image,
                 )
             )
             continue
@@ -1429,6 +1632,10 @@ def train_expert_stages(
                 inputs=(motion_host,),
                 outputs=(output_host,),
                 description=f"train the {name} RL source expert",
+                needs=(f"retarget.{name}",),
+                resources=train_resources,
+                runtime_profile=backend,
+                image=train_image,
             )
         )
     return stages
@@ -1566,6 +1773,14 @@ def pilot_collection_stage(config: E2EConfig) -> Stage:
         inputs=(processed_host, config.input_path("rl_checkpoint"), *_rollout_scene_inputs(config)),
         outputs=(pilot_host / "manifest.json",),
         description=f"measure timeout eligibility over {attempts} source attempts",
+        resources={
+            "cpu": 16,
+            "gpu": 1,
+            "gpu_id": int(config.runtime["gpu"]),
+            "memory": "64Gi",
+        },
+        runtime_profile=config.rl_backend,
+        image=f"robotic-grounding:{config.runtime['image_version']}",
     )
 
 
@@ -1728,11 +1943,21 @@ def collect_stages(
         ),
         label="audit selected and semantic artifacts",
     )
+    collect_resources: dict[str, Any] = {
+        "cpu": 16,
+        "gpu": 1,
+        "gpu_id": int(config.runtime["gpu"]),
+        "memory": "64Gi",
+    }
+    collect_image = f"robotic-grounding:{config.runtime['image_version']}"
     return [
         Stage(
             "collect.plan",
             (plan_command,),
             description="calculate collection attempts from the measured success rate",
+            resources=collect_resources,
+            runtime_profile=config.rl_backend,
+            image=collect_image,
         ),
         Stage(
             "collect.rollouts",
@@ -1740,6 +1965,10 @@ def collect_stages(
             inputs=(processed_host, config.input_path("rl_checkpoint"), *_rollout_scene_inputs(config)),
             outputs=(source_host / "manifest.json",),
             description="collect bounded Vega source-policy attempts",
+            needs=("collect.plan",),
+            resources=collect_resources,
+            runtime_profile=config.rl_backend,
+            image=collect_image,
         ),
         Stage(
             "collect.select",
@@ -1751,6 +1980,10 @@ def collect_stages(
             inputs=tuple(sources_host),
             outputs=(selected_host / "manifest.json",),
             description="validate and select the requested number of successes",
+            needs=("collect.rollouts",),
+            resources=collect_resources,
+            runtime_profile=config.rl_backend,
+            image=collect_image,
         ),
         Stage(
             "collect.replay",
@@ -1758,6 +1991,10 @@ def collect_stages(
             inputs=(selected_host, processed_host),
             outputs=(recording_host / "data.h5",),
             description="create marker-free semantic recordings with fixed per-demo visuals",
+            needs=("collect.select",),
+            resources=collect_resources,
+            runtime_profile=config.rl_backend,
+            image=collect_image,
         ),
         Stage(
             "collect.audit",
@@ -1765,6 +2002,10 @@ def collect_stages(
             inputs=(selected_host, recording_host / "data.h5"),
             outputs=(config.run_root / "semantic_audit.json",),
             description="enforce exact selection and HDF5 contracts",
+            needs=("collect.replay",),
+            resources=collect_resources,
+            runtime_profile=config.rl_backend,
+            image=collect_image,
         ),
     ]
 
@@ -1889,6 +2130,14 @@ def finetune_stages(
         label="fine-tune GR00T N1.7",
         env={"PYTHONPATH": f"{groot}:{ROBOTIC_ROOT}"},
     )
+    finetune_resources: dict[str, Any] = {
+        "cpu": 16,
+        "gpu": 1,
+        "gpu_id": int(config.runtime["gpu"]),
+        "memory": "64Gi",
+        "storage": "150Gi",
+    }
+    finetune_image = f"isaac-groot:{config.runtime['image_version']}"
     stages = [
         Stage(
             "finetune.convert",
@@ -1896,6 +2145,10 @@ def finetune_stages(
             inputs=(recording_host,),
             outputs=(dataset_host / "meta/info.json",),
             description="convert recordings to the GR00T LeRobot contract",
+            needs=("collect.audit",),
+            resources=finetune_resources,
+            runtime_profile="groot",
+            image=finetune_image,
         ),
         Stage(
             "finetune.statistics",
@@ -1911,6 +2164,10 @@ def finetune_stages(
             description=(
                 f"generate statistics for the {config.data['contracts']['embodiment']['contract_id']} contract"
             ),
+            needs=("finetune.convert",),
+            resources=finetune_resources,
+            runtime_profile="groot",
+            image=finetune_image,
         ),
         Stage(
             "finetune.audit-dataset",
@@ -1926,6 +2183,10 @@ def finetune_stages(
             ),
             outputs=(config.run_root / "dataset_audit.json",),
             description="prove exact row, frame, video, state, and action counts",
+            needs=("finetune.statistics",),
+            resources=finetune_resources,
+            runtime_profile="groot",
+            image=finetune_image,
         ),
         Stage(
             "finetune.train",
@@ -1933,6 +2194,10 @@ def finetune_stages(
             inputs=(dataset_host / "meta/stats.json", modality),
             outputs=(config.host_path("finetune"),),
             description=f"train for {optimizer_steps} optimizer steps",
+            needs=("finetune.audit-dataset",),
+            resources=finetune_resources,
+            runtime_profile="groot",
+            image=finetune_image,
         ),
     ]
     if include_open_loop:
@@ -1975,6 +2240,10 @@ def finetune_stages(
                 inputs=(dataset_host, resolved),
                 outputs=(open_loop_plot,),
                 description="measure finite open-loop MSE/MAE for every action key",
+                needs=("finetune.train",),
+                resources=finetune_resources,
+                runtime_profile="groot",
+                image=finetune_image,
             )
         )
     return stages
@@ -2078,12 +2347,23 @@ def evaluate_stages(
         cwd=REPO_ROOT,
         label="run the managed GR00T server and Isaac Lab client",
     )
+    eval_resources: dict[str, Any] = {
+        "cpu": 16,
+        "gpu": 1,
+        "gpu_id": int(config.runtime["gpu"]),
+        "memory": "64Gi",
+    }
+    eval_image = f"robotic-grounding:{config.runtime['image_version']}"
     return [
         Stage(
             "evaluate.container",
             (ensure,),
             inputs=(config.input_path("mano_dir"),),
             description="ensure the exact configured container and mounts are active",
+            cache_policy="live",
+            resources=eval_resources,
+            runtime_profile="groot_eval",
+            image=eval_image,
         ),
         Stage(
             f"evaluate.closed-loop-{episodes}",
@@ -2091,5 +2371,9 @@ def evaluate_stages(
             inputs=(checkpoint, motion_host),
             outputs=(output_host,),
             description=f"run {episodes} task-level closed-loop episode(s)",
+            needs=("evaluate.container",),
+            resources=eval_resources,
+            runtime_profile="groot_eval",
+            image=eval_image,
         ),
     ]

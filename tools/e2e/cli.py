@@ -20,8 +20,14 @@ from .config import (
     update_stage_config,
     write_config,
 )
+from .osmo import (
+    export_osmo_workflow,
+    submit_osmo_workflow,
+    write_osmo_workflow,
+)
 from .runner import (
     Runner,
+    Stage,
     StageError,
     discover_checkpoint,
     reconcile_interrupted_stages,
@@ -42,6 +48,20 @@ from .stages import (
     simfoundry_stages,
     simulate_stages,
     train_expert_stages,
+)
+
+
+OSMO_STAGE_GROUPS = (
+    "reconstruct",
+    "import-reconstruction",
+    "inspect",
+    "simfoundry",
+    "retarget",
+    "simulate",
+    "train-expert",
+    "collect",
+    "finetune",
+    "evaluate",
 )
 
 
@@ -392,6 +412,71 @@ def build_parser() -> argparse.ArgumentParser:
         "status", help="show the active config and stage manifest"
     )
     status.add_argument("--json", action="store_true", dest="as_json")
+
+    osmo_export = subparsers.add_parser(
+        "osmo-export",
+        help="compile configured E2E stages into an OSMO workflow YAML",
+    )
+    osmo_export.add_argument(
+        "--stages",
+        action="append",
+        default=[],
+        help=(
+            "comma-separated or repeated stage groups to export from: "
+            + ", ".join(OSMO_STAGE_GROUPS)
+        ),
+    )
+    osmo_export.add_argument(
+        "--embodiment",
+        choices=("floating", "vega", "both"),
+        help="embodiment for retarget/simulate/train-expert stages (default: configured or vega)",
+    )
+    osmo_export.add_argument(
+        "--output",
+        type=Path,
+        help="output YAML path (default: RUN_ROOT/osmo/<workflow_name>.yaml)",
+    )
+    osmo_export.add_argument(
+        "--workflow-name",
+        help="OSMO workflow name (default: human2sim_<sequence_id>)",
+    )
+    osmo_export.add_argument(
+        "--image-registry",
+        default="",
+        help="container registry prefix to prepend to bare image names",
+    )
+    osmo_export.add_argument(
+        "--default-image",
+        default="",
+        help="fallback container image for stages without an explicit image",
+    )
+    osmo_export.add_argument(
+        "--output-base-url",
+        default="{{swift_output_base}}",
+        help="base output URL prefix for OSMO task outputs",
+    )
+    osmo_export.add_argument(
+        "--include-live",
+        action="store_true",
+        help="include stages with cache_policy='live' in the exported workflow",
+    )
+    osmo_export.add_argument(
+        "--submit",
+        action="store_true",
+        help="submit the exported workflow with 'osmo workflow submit'",
+    )
+    osmo_export.add_argument(
+        "--pool",
+        help="OSMO pool name passed to 'osmo workflow submit --pool'",
+    )
+    osmo_export.add_argument(
+        "--set",
+        dest="set_values",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override OSMO default-values when submitting (KEY=VALUE; repeatable)",
+    )
     return parser
 
 
@@ -499,6 +584,276 @@ def _status(config: E2EConfig, *, as_json: bool) -> None:
     for name, value in summary["stages"].items():
         suffix = f" — {value['last_error']}" if value["last_error"] else ""
         print(f"  {name:<32} {value['status']}{suffix}")
+
+
+def _parse_osmo_stage_groups(raw_groups: Sequence[str]) -> list[str]:
+    selected: list[str] = []
+    seen: set[str] = set()
+    valid = set(OSMO_STAGE_GROUPS)
+    for entry in raw_groups:
+        parts = [part.strip() for part in entry.split(",")]
+        if not any(parts):
+            raise ConfigError("--stages value cannot be empty")
+        for part in parts:
+            if not part:
+                raise ConfigError(f"invalid empty stage group in --stages {entry!r}")
+            if part not in valid:
+                raise ConfigError(
+                    f"unknown stage group {part!r}; expected one of: {', '.join(OSMO_STAGE_GROUPS)}"
+                )
+            if part not in seen:
+                seen.add(part)
+                selected.append(part)
+    return selected
+
+
+def _parse_osmo_set_values(raw_values: Sequence[str]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in raw_values:
+        key, sep, value = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ConfigError(f"invalid --set argument {item!r}; expected KEY=VALUE")
+        parsed[key] = value
+    return parsed
+
+
+def _build_osmo_group_stages(
+    group: str, args: argparse.Namespace, config: E2EConfig
+) -> list[Stage]:
+    if group == "reconstruct":
+        return reconstruct_stages(config)
+    if group == "import-reconstruction":
+        return import_reconstruction_stages(config)
+    if group == "inspect":
+        return inspect_stages(config)
+    if group == "simfoundry":
+        sf = config.stage("simfoundry")
+        if not sf.get("enabled") and not sf.get("scene"):
+            raise ConfigError("simfoundry is not configured in this run")
+        scene_raw = sf.get("scene")
+        return simfoundry_stages(
+            config,
+            scene=Path(str(scene_raw)) if scene_raw else None,
+            fixed=sf.get("fixed") or (),
+            source_frame=sf.get("source_frame"),
+            scale=float(sf.get("scale", 1.0)),
+            table_bounds=sf.get("table_bounds"),
+        )
+    if group == "retarget":
+        embodiment = str(
+            args.embodiment
+            if args.embodiment is not None
+            else config.stage("retarget").get("embodiment", "vega")
+        )
+        return retarget_stages(config, embodiment, force=args.force)
+    if group == "simulate":
+        embodiment = str(
+            args.embodiment
+            if args.embodiment is not None
+            else config.stage("simulate").get("embodiment", "vega")
+        )
+        rl_backend = str(
+            config.stage("simulate").get("rl_backend", config.rl_backend)
+        )
+        return simulate_stages(config, embodiment, rl_backend=rl_backend)
+    if group == "train-expert":
+        train_cfg = config.stage("train_expert")
+        embodiment = str(
+            args.embodiment
+            if args.embodiment is not None
+            else train_cfg.get("embodiment", "vega")
+        )
+        rl_backend = str(train_cfg.get("rl_backend", config.rl_backend))
+        algo = str(train_cfg.get("algo", "flash_sac"))
+        uses_virtuoso = rl_backend == "virtuoso"
+        max_iterations = int(
+            train_cfg.get("max_iterations", 256 if uses_virtuoso else 1)
+        )
+        num_envs = int(train_cfg.get("num_envs", 32 if uses_virtuoso else 1))
+        return train_expert_stages(
+            config,
+            embodiment,
+            rl_backend=rl_backend,
+            algo=algo,
+            max_iterations=max_iterations,
+            num_envs=num_envs,
+        )
+    if group == "collect":
+        try:
+            if "measured_success_rate" in config.workflow:
+                return collect_stages(config)
+            if "pilot_attempts" in config.workflow:
+                return [pilot_collection_stage(config)]
+            raise ConfigError(
+                "collect stage is not configured; configure collect parameters first"
+            )
+        except KeyError as exc:
+            raise ConfigError(
+                f"collect stage is missing required workflow parameter {exc.args[0]!r}"
+            ) from exc
+    if group == "finetune":
+        try:
+            return finetune_stages(config, include_open_loop=True)
+        except (KeyError, FileNotFoundError) as exc:
+            raise ConfigError(f"finetune stage is not configured: {exc}") from exc
+    if group == "evaluate":
+        eval_cfg = config.stage("evaluate")
+        episodes = int(eval_cfg.get("episodes", 20))
+        default_envs = config.stage("collect").get("render_envs", 1)
+        num_envs = int(eval_cfg.get("num_envs", default_envs))
+        execution_length = int(eval_cfg.get("execution_length", 4))
+        motion_source = str(eval_cfg.get("motion_source", "run"))
+        model_seed = int(eval_cfg.get("model_seed", 0))
+        non_headless = bool(eval_cfg.get("non_headless", False))
+        horizon_raw = eval_cfg.get(
+            "evaluation_horizon", config.workflow.get("frames_per_episode")
+        )
+        if horizon_raw is None:
+            raise ConfigError(
+                "evaluate stage requires evaluation_horizon or workflow.frames_per_episode"
+            )
+        try:
+            checkpoint = discover_checkpoint(config.host_path("finetune"))
+        except StageError:
+            checkpoint = config.host_path("finetune") / "<latest-checkpoint>"
+        return evaluate_stages(
+            config,
+            checkpoint=checkpoint,
+            episodes=episodes,
+            num_envs=num_envs,
+            motion_source=motion_source,
+            model_seed=model_seed,
+            non_headless=non_headless,
+            execution_length=execution_length,
+            evaluation_horizon=int(horizon_raw),
+        )
+    raise ConfigError(f"unknown stage group: {group!r}")
+
+
+def _gather_osmo_export_stages(
+    args: argparse.Namespace, config: E2EConfig
+) -> list[Stage]:
+    if args.stages:
+        groups = _parse_osmo_stage_groups(args.stages)
+        stages: list[Stage] = []
+        for group in groups:
+            stages.extend(_build_osmo_group_stages(group, args, config))
+        if not stages:
+            raise ConfigError("no stages produced for the requested --stages selection")
+        return stages
+
+    stages = []
+    included_groups: set[str] = set()
+
+    def _try_group(group: str) -> bool:
+        try:
+            built = _build_osmo_group_stages(group, args, config)
+        except (ConfigError, ValueError):
+            return False
+        stages.extend(built)
+        included_groups.add(group)
+        return True
+
+    bundle_exists = (config.host_path("bundle") / "result.npz").is_file()
+    if config.has_input("video"):
+        _try_group("reconstruct")
+    elif config.has_input("reconstruction_bundle"):
+        _try_group("import-reconstruction")
+
+    if (
+        bundle_exists
+        or "reconstruct" in included_groups
+        or "import-reconstruction" in included_groups
+    ):
+        _try_group("inspect")
+
+    if config.stage("simfoundry").get("enabled"):
+        _try_group("simfoundry")
+
+    if config.has_input("mano_dir") and (
+        bundle_exists
+        or "reconstruct" in included_groups
+        or "import-reconstruction" in included_groups
+    ):
+        _try_group("retarget")
+
+    sequence = str(config.workflow["sequence_id"])
+    processed_seq = config.processed_path() / f"sequence_id={sequence}"
+    has_motion = (
+        "retarget" in included_groups
+        or (processed_seq / "robot_name=vega_sharpa").is_dir()
+        or (processed_seq / "robot_name=sharpa_wave").is_dir()
+    )
+    if has_motion:
+        _try_group("simulate")
+
+    if config.stage("train_expert"):
+        _try_group("train-expert")
+
+    if config.stage("collect") or (
+        config.has_input("rl_checkpoint")
+        and "collection_max_steps" in config.workflow
+    ):
+        _try_group("collect")
+
+    if config.stage("finetune"):
+        _try_group("finetune")
+
+    if config.stage("evaluate"):
+        _try_group("evaluate")
+
+    if not stages:
+        raise ConfigError(
+            "no exportable stages could be inferred from the active configuration; "
+            "pass --stages explicitly or configure stage inputs first"
+        )
+    return stages
+
+
+def _run_osmo_export(args: argparse.Namespace, config: E2EConfig) -> None:
+    set_values = _parse_osmo_set_values(args.set_values)
+    workflow_name = (
+        args.workflow_name.strip()
+        if args.workflow_name and args.workflow_name.strip()
+        else f"human2sim_{config.workflow['sequence_id']}"
+    )
+    output_path = (
+        args.output.expanduser().resolve()
+        if args.output is not None
+        else config.run_root / "osmo" / f"{workflow_name}.yaml"
+    )
+    stages = _gather_osmo_export_stages(args, config)
+    rendered = export_osmo_workflow(
+        config,
+        stages,
+        workflow_name=workflow_name,
+        image_registry=args.image_registry,
+        default_image=args.default_image,
+        output_base_url=args.output_base_url,
+        include_live=args.include_live,
+    )
+    if args.dry_run:
+        print(f"[DRY-RUN] Would write OSMO workflow: {output_path}")
+        print(rendered, end="")
+        if args.submit:
+            submit_osmo_workflow(
+                output_path,
+                pool=args.pool,
+                set_values=set_values,
+                dry_run=True,
+            )
+        return
+
+    written = write_osmo_workflow(output_path, rendered)
+    print(f"Wrote OSMO workflow: {written}")
+    if args.submit:
+        submit_osmo_workflow(
+            written,
+            pool=args.pool,
+            set_values=set_values,
+            dry_run=False,
+        )
 
 
 def _require_docker_runtime(config: E2EConfig, stage_name: str) -> None:
@@ -694,6 +1049,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = resolve_config(args.config)
         if args.command == "status":
             _status(config, as_json=args.as_json)
+        elif args.command == "osmo-export":
+            _run_osmo_export(args, config)
         elif args.command == "setup":
             mano = _input_value(args, config, "setup", "mano_dir")
             groot_raw = _stage_value(args, config, "setup", "isaac_groot_dir")

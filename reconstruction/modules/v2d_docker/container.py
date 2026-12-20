@@ -7,10 +7,23 @@ import os
 import subprocess
 from pathlib import Path
 
+RECON_CORE_ENV_NAME = "recon_core"
+
+RECON_CORE_MODULES: tuple[str, ...] = (
+    "v2d_host",
+    "v2d_anycalib",
+    "v2d_depth_pro2",
+    "v2d_geocalib",
+    "v2d_sam3",
+    "v2d_egomatrix",
+    "v2d_task_library_loader",
+)
+
 _UV_FALLBACK_ALIASES: dict[str, tuple[str, ...]] = {
     "v2d_hamer": ("v2d_hand_utils",),
     "v2d_wilor": ("v2d_hand_utils",),
-    "v2d_sam2": ("v2d_sam3",),
+    "v2d_sam2": ("v2d_sam3", RECON_CORE_ENV_NAME),
+    **{module: (RECON_CORE_ENV_NAME,) for module in RECON_CORE_MODULES},
 }
 
 _PATH_PREPEND_KEYS = {"PATH", "PYTHONPATH", "LD_LIBRARY_PATH"}
@@ -36,15 +49,15 @@ def _strip_image_tag(image: str) -> str:
 
 
 def _uv_env_roots() -> list[Path]:
-    roots: list[Path] = []
-    configured = os.environ.get("V2D_UV_ENV_ROOT")
+    configured = os.environ.get("V2D_UV_ENV_ROOT", "").strip()
     if configured:
-        roots.append(Path(configured).expanduser())
+        return [Path(configured).expanduser()]
     # Default repo-local and shared-cluster roots
     repo_root = Path(__file__).resolve().parents[2]
-    roots.append(repo_root / ".uv_envs")
-    roots.append(Path("/data/shared/human2sim/envs"))
-    return roots
+    return [
+        repo_root / ".uv_envs",
+        Path("/data/shared/human2sim/envs"),
+    ]
 
 
 def _resolve_uv_python(image: str) -> tuple[Path, Path] | None:
@@ -85,7 +98,7 @@ def resolve_runtime(image: str) -> str:
         raise ValueError(f"Unsupported V2D_RUNTIME={mode!r}; expected 'auto', 'uv', or 'docker'")
 
     has_uv_env = _resolve_uv_python(image) is not None
-    if os.environ.get("V2D_UV_ENV_ROOT") and has_uv_env:
+    if os.environ.get("V2D_UV_ENV_ROOT", "").strip() and has_uv_env:
         return "uv"
     if not os.path.exists("/var/run/docker.sock") and has_uv_env:
         return "uv"
@@ -109,8 +122,9 @@ def _build_uv_env(
     pass_hf_token: bool = False,
 ) -> dict[str, str]:
     proc_env = os.environ.copy()
-    # Prevent host venv pollution from leaking into isolated module venvs.
-    proc_env.pop("PYTHONHOME", None)
+    # Prevent host Python/venv/conda/loader pollution from leaking into isolated module venvs.
+    for key in ("PYTHONHOME", "PYTHONPATH", "LD_PRELOAD", "CONDA_PREFIX"):
+        proc_env.pop(key, None)
     proc_env["VIRTUAL_ENV"] = str(env_dir)
 
     venv_bin = str(env_dir / "bin")
@@ -222,6 +236,24 @@ def _run_in_uv_env(
     subprocess.run(cmd, check=True, env=proc_env)
 
 
+def _docker_gpu_spec(env: dict[str, str] | None) -> str:
+    sources = (env or {}, os.environ)
+    raw: str | None = None
+    for key in ("V2D_DOCKER_GPU", "CUDA_VISIBLE_DEVICES"):
+        for src in sources:
+            candidate = src.get(key)
+            if candidate is not None and str(candidate).strip():
+                raw = str(candidate).strip()
+                break
+        if raw is not None:
+            break
+    if not raw or raw.lower() == "all":
+        return "all"
+    if raw.startswith("device="):
+        return raw
+    return f"device={raw}"
+
+
 def _run_in_docker(
     image: str,
     module: str,
@@ -245,7 +277,7 @@ def _run_in_docker(
 
     cmd = ["docker", "run", "--rm"]
     if gpus:
-        cmd += ["--runtime=nvidia", "--gpus", "all"]
+        cmd += ["--runtime=nvidia", "--gpus", _docker_gpu_spec(env)]
     cmd += [
         "--user", f"{os.getuid()}:{os.getgid()}",
         "-e", "HOME=/tmp",

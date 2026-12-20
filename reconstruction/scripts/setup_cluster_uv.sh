@@ -6,7 +6,9 @@
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
-#   V2D_CLUSTER_ROOT=/data/shared/human2sim bash reconstruction/scripts/setup_cluster_uv.sh [module...]
+#   V2D_CLUSTER_ROOT=/data/shared/human2sim [V2D_UV_ENV_ROOT=/path/to/envs] \
+#     bash reconstruction/scripts/setup_cluster_uv.sh [module...]
+#   (V2D_UV_ENV_ROOT defaults to $V2D_CLUSTER_ROOT/envs)
 #
 # Examples:
 #   bash reconstruction/scripts/setup_cluster_uv.sh              # provision all modules
@@ -18,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_RECON="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$REPO_RECON/.." && pwd)"
 MODS="$REPO_RECON/modules"
-ENVS="$ROOT/envs"
+ENVS="${V2D_UV_ENV_ROOT:-$ROOT/envs}"
 REPOS="$ROOT/repos"
 BIN="$ROOT/bin"
 TC="$ROOT/toolchain"
@@ -106,6 +108,59 @@ uv_install_manotorch() {
   uv_install_chumpy "$py"
   uv pip install --python "$py" --no-build-isolation --no-deps \
     "manotorch @ git+https://github.com/lixiny/manotorch.git"
+}
+
+build_recon_core() {
+  echo ">>> [1/8] recon_core (unified Python 3.12 + PyTorch 2.10+cu128 locked env)"
+  echo "    consolidates: v2d_host, v2d_anycalib, v2d_depth_pro2, v2d_geocalib, v2d_sam3, v2d_egomatrix, v2d_task_library_loader"
+  local PROJECT_DIR="$REPO_RECON/envs/recon_core"
+  local ENV_DIR="$ENVS/recon_core"
+  uv venv --python 3.12 --seed "$ENV_DIR" --allow-existing
+  local PY="$ENV_DIR/bin/python"
+
+  UV_PROJECT_ENVIRONMENT="$ENV_DIR" uv sync \
+    --project "$PROJECT_DIR" \
+    --extra models \
+    --frozen \
+    --inexact
+
+  clone_retry https://github.com/facebookresearch/sam3.git "$REPOS/sam3"
+  uv_install_manotorch "$PY"
+  uv pip install --python "$PY" --no-deps \
+    -e "$REPOS/sam3" \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_docker" \
+    -e "$MODS/v2d_depth" \
+    -e "$MODS/v2d_mv" \
+    -e "$MODS/v2d_anycalib/docker" \
+    -e "$MODS/v2d_geocalib/docker" \
+    -e "$MODS/v2d_vipe4d/docker" \
+    -e "$MODS/v2d_gaussian_wrapping/docker" \
+    -e "$MODS/v2d_egomatrix/docker" \
+    -e "$MODS/v2d_gsplat_refinement/docker" \
+    -e "$MODS/v2d_hamer/docker" \
+    -e "$MODS/v2d_depth_pro2/docker" \
+    -e "$MODS/v2d_sam3/docker" \
+    -e "$MODS/v2d_genia/docker" \
+    -e "$MODS/v2d_vidihand/docker" \
+    -e "$MODS/v2d_wilor/docker" \
+    -e "$MODS/v2d_task_library_loader/docker" \
+    -e "$MODS/v2d_pipelines" \
+    -e "$MODS/v2d_anycalib/lib" \
+    -e "$MODS/v2d_depth_pro2/lib" \
+    -e "$MODS/v2d_geocalib/lib" \
+    -e "$MODS/v2d_sam3/lib" \
+    -e "$MODS/v2d_egomatrix/lib" \
+    -e "$MODS/v2d_task_library_loader/lib"
+  "$PY" -m v2d.egomatrix.lib.install_point2pose
+  cat > "$ENV_DIR/v2d_env.json" <<EOF
+{
+  "PYTHONPATH": "$REPO_ROOT/robotic_grounding/source/robotic_grounding",
+  "PATH": "$BIN"
+}
+EOF
+  PYTHONPATH="$REPO_ROOT/robotic_grounding/source/robotic_grounding" \
+    "$PY" -c "import torch, anycalib, depth_pro_2, geocalib, pyarrow, trimesh; from sam3.model_builder import build_sam3_multiplex_video_predictor; from point2pose.modules.tracker.tapir_tracker import TapirTracker; from manotorch.manolayer import ManoLayer; from v2d.docker.container import resolve_runtime; from v2d.task_library_loader.lib import run_loader; print('recon_core OK, torch:', torch.__version__)"
 }
 
 build_v2d_host() {
@@ -636,19 +691,13 @@ EOF
 }
 
 ALL_MODULES=(
-  v2d_host
-  v2d_anycalib
-  v2d_depth_pro2
-  v2d_geocalib
-  v2d_sam3
+  recon_core
   v2d_vidihand
   v2d_hand_utils
   v2d_gaussian_wrapping
-  v2d_egomatrix
   v2d_gsplat_refinement
   v2d_vipe4d
   v2d_genia
-  v2d_task_library_loader
   v2d_retarget_emr
 )
 

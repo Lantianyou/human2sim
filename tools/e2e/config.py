@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -112,8 +113,16 @@ def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
         raise
 
 
-def _default_container_name(image_version: str, gpu: int) -> str:
-    return f"robotic-grounding-{image_version}-gpu{gpu}"
+def _default_container_name(
+    image_version: str,
+    gpu: int,
+    run_root: Path | None = None,
+) -> str:
+    base = f"robotic-grounding-{image_version}-gpu{gpu}"
+    if run_root is None:
+        return base
+    suffix = hashlib.sha256(str(run_root.resolve()).encode("utf-8")).hexdigest()[:8]
+    return f"{base}-{suffix}"
 
 
 def _base_paths(run_root: Path) -> dict[str, dict[str, str]]:
@@ -192,7 +201,7 @@ def build_config(
             "backend": "docker",
             "gpu": 0,
             "image_version": "latest",
-            "container_name": _default_container_name("latest", 0),
+            "container_name": _default_container_name("latest", 0, host_run_root),
         },
         "workflow": workflow,
         "contracts": {
@@ -497,7 +506,9 @@ def update_stage_config(
         gpu = int(data["runtime"]["gpu"])
         if gpu < 0:
             raise ConfigError("GPU index must be non-negative")
-        data["runtime"]["container_name"] = _default_container_name(image, gpu)
+        data["runtime"]["container_name"] = _default_container_name(
+            image, gpu, Path(str(data["run_root"]))
+        )
     if workflow:
         for key, value in workflow.items():
             if value is None:

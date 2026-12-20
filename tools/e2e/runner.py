@@ -10,11 +10,12 @@ import shlex
 import socket
 import subprocess
 import tempfile
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from .config import REPO_ROOT, E2EConfig
 
@@ -152,6 +153,9 @@ def _slug(value: str) -> str:
     return "".join(char if char.isalnum() or char in "-." else "-" for char in value)
 
 
+VALID_CACHE_POLICIES = frozenset({"artifact", "live"})
+
+
 @dataclass(frozen=True)
 class Command:
     """One subprocess invocation within a stage."""
@@ -160,31 +164,34 @@ class Command:
     cwd: Path
     label: str = "command"
     env: Mapping[str, str] = field(default_factory=dict)
+    unset_env: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.argv:
             raise ValueError("command argv cannot be empty")
 
     def rendered(self) -> str:
-        prefix = ""
+        env_parts: list[str] = []
+        if self.unset_env:
+            for key in sorted(self.unset_env):
+                env_parts.extend(["-u", shlex.quote(key)])
         if self.env:
-            prefix = (
-                "env "
-                + " ".join(
-                    f"{key}={shlex.quote(value)}"
-                    for key, value in sorted(self.env.items())
-                )
-                + " "
-            )
-        return prefix + shlex.join(self.argv)
+            for key, value in sorted(self.env.items()):
+                env_parts.append(f"{key}={shlex.quote(value)}")
+        if env_parts:
+            return "env " + " ".join(env_parts) + " " + shlex.join(self.argv)
+        return shlex.join(self.argv)
 
     def serializable(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "argv": list(self.argv),
             "cwd": str(self.cwd),
             "env": dict(sorted(self.env.items())),
             "label": self.label,
         }
+        if self.unset_env:
+            payload["unset_env"] = list(sorted(self.unset_env))
+        return payload
 
 
 @dataclass(frozen=True)
@@ -196,6 +203,19 @@ class Stage:
     inputs: tuple[Path, ...] = ()
     outputs: tuple[Path, ...] = ()
     description: str = ""
+    cache_policy: str = "artifact"
+    validator: Callable[[], None] | None = None
+    needs: tuple[str, ...] = ()
+    resources: Mapping[str, Any] = field(default_factory=dict)
+    runtime_profile: str = ""
+    image: str = ""
+
+    def __post_init__(self) -> None:
+        if self.cache_policy not in VALID_CACHE_POLICIES:
+            raise ValueError(
+                f"invalid cache_policy {self.cache_policy!r} for stage {self.name!r}; "
+                "expected 'artifact' or 'live'"
+            )
 
 
 def _hash_file(path: Path) -> str:
@@ -263,6 +283,23 @@ def _atomic_write(path: Path, data: Mapping[str, Any]) -> None:
 
 def _stage_lease_path(run_root: Path, stage_name: str) -> Path:
     return run_root / ".locks" / f"{_slug(stage_name)}.lock"
+
+
+def _manifest_lock_path(run_root: Path) -> Path:
+    return run_root / ".locks" / ".manifest.lock"
+
+
+@contextmanager
+def _manifest_lock(run_root: Path) -> Iterator[None]:
+    """Serialize read-modify-write cycles on run_manifest.json."""
+    path = _manifest_lock_path(run_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -335,26 +372,53 @@ def _mark_interrupted(stage: dict[str, Any]) -> None:
 def reconcile_interrupted_stages(config: E2EConfig) -> dict[str, Any]:
     """Persist ``interrupted`` for running stages whose runner lease is gone."""
     manifest_path = config.run_root / "run_manifest.json"
-    manifest = _read_manifest(manifest_path, config.path)
-    running = [
-        name
-        for name, stage in manifest["stages"].items()
-        if isinstance(stage, dict) and stage.get("status") == "running"
-    ]
+    with _manifest_lock(config.run_root):
+        manifest = _read_manifest(manifest_path, config.path)
+        running = [
+            name
+            for name, stage in manifest["stages"].items()
+            if isinstance(stage, dict) and stage.get("status") == "running"
+        ]
     for stage_name in running:
         try:
             with _stage_lease(config.run_root, stage_name):
                 # Reload after acquiring the lease so a just-finished runner is not
                 # mistaken for an interrupted one.
-                manifest = _read_manifest(manifest_path, config.path)
-                stage = manifest["stages"].get(stage_name)
-                if isinstance(stage, dict) and stage.get("status") == "running":
-                    _mark_interrupted(stage)
-                    _write_manifest(manifest_path, manifest)
+                with _manifest_lock(config.run_root):
+                    manifest = _read_manifest(manifest_path, config.path)
+                    stage = manifest["stages"].get(stage_name)
+                    if isinstance(stage, dict) and stage.get("status") == "running":
+                        _mark_interrupted(stage)
+                        _write_manifest(manifest_path, manifest)
         except StageLeaseHeld:
             # The lease is the liveness signal; a held lease means genuinely running.
             continue
-    return _read_manifest(manifest_path, config.path)
+    with _manifest_lock(config.run_root):
+        return _read_manifest(manifest_path, config.path)
+
+
+def _gpu_requirement(stage: Stage) -> tuple[bool, str | None]:
+    raw_gpu = stage.resources.get("gpu", 0)
+    try:
+        gpu_count = int(raw_gpu) if raw_gpu is not None else 0
+    except (TypeError, ValueError):
+        gpu_count = 1 if raw_gpu else 0
+    if gpu_count <= 0:
+        return (False, None)
+    raw_id = stage.resources.get("gpu_id")
+    if raw_id is None or raw_id == "":
+        return (True, None)
+    return (True, str(raw_id))
+
+
+def _gpu_conflicts(first: Stage, second: Stage) -> bool:
+    first_gpu, first_id = _gpu_requirement(first)
+    second_gpu, second_id = _gpu_requirement(second)
+    if not first_gpu or not second_gpu:
+        return False
+    if first_id is None or second_id is None:
+        return True
+    return first_id == second_id
 
 
 class Runner:
@@ -390,6 +454,18 @@ class Runner:
     def _outputs_exist(paths: Iterable[Path]) -> bool:
         return all(path.exists() for path in paths)
 
+    def _can_skip(self, stage: Stage) -> bool:
+        if not stage.outputs and stage.validator is None:
+            return False
+        if not self._outputs_exist(stage.outputs):
+            return False
+        if stage.validator is not None:
+            try:
+                stage.validator()
+            except Exception:
+                return False
+        return True
+
     def _signature(self, stage: Stage, inputs: Mapping[str, Any]) -> str:
         payload = {
             "name": stage.name,
@@ -404,6 +480,16 @@ class Runner:
     def preview(self, stages: Sequence[Stage]) -> None:
         for stage in stages:
             print(f"[DRY-RUN] {stage.name}: {stage.description or 'stage'}")
+            if stage.cache_policy == "live":
+                print(f"  cache_policy: {stage.cache_policy}")
+            if stage.needs:
+                print(f"  needs: {', '.join(stage.needs)}")
+            if stage.resources:
+                formatted_resources = ", ".join(
+                    f"{key}={value}"
+                    for key, value in sorted(stage.resources.items())
+                )
+                print(f"  resources: {formatted_resources}")
             if not stage.commands:
                 print("  (artifact checks only)")
             for command in stage.commands:
@@ -426,53 +512,67 @@ class Runner:
 
     def _run_with_lease(self, stage: Stage, lease_path: Path) -> str:
         """Execute a stage while its process-liveness lease is held."""
-        manifest = self._load_manifest()
-        stages_data: dict[str, Any] = manifest["stages"]
-        previous = stages_data.get(stage.name)
-        if isinstance(previous, dict) and previous.get("status") == "running":
-            _mark_interrupted(previous)
-            self._write_manifest(manifest)
+        with _manifest_lock(self.config.run_root):
+            manifest = self._load_manifest()
+            previous = manifest["stages"].get(stage.name)
+            if isinstance(previous, dict) and previous.get("status") == "running":
+                _mark_interrupted(previous)
+                self._write_manifest(manifest)
+            previous_snapshot = dict(previous) if isinstance(previous, dict) else None
 
         inputs = self._input_snapshot(stage.inputs)
         signature = self._signature(stage, inputs)
-        if previous and previous.get("status") == "completed" and not self.force:
-            if previous.get("signature") != signature:
-                raise StageError(
-                    f"stage {stage.name!r} inputs or command changed since completion; "
-                    "use a new run root or pass --force"
-                )
-            if self.resume and self._outputs_exist(stage.outputs):
-                print(f"[SKIP] {stage.name}: completed with matching inputs")
-                return "skipped"
+        if stage.cache_policy == "artifact":
+            if (
+                previous_snapshot
+                and previous_snapshot.get("status") == "completed"
+                and not self.force
+            ):
+                if previous_snapshot.get("signature") != signature:
+                    raise StageError(
+                        f"stage {stage.name!r} inputs or command changed since completion; "
+                        "use a new run root or pass --force"
+                    )
+                if self.resume and self._can_skip(stage):
+                    print(f"[SKIP] {stage.name}: completed with matching inputs")
+                    return "skipped"
 
-        attempts = (
-            list(previous.get("attempts", [])) if isinstance(previous, dict) else []
-        )
-        attempt_number = len(attempts) + 1
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.logs_dir / f"{_slug(stage.name)}.attempt-{attempt_number}.log"
-        attempt: dict[str, Any] = {
-            "number": attempt_number,
-            "started_at": _utc_now(),
-            "status": "running",
-            "log": str(log_path),
-            "commands": [command.serializable() for command in stage.commands],
-            "repository": self.repository,
-            "runner_pid": os.getpid(),
-            "runner_host": socket.gethostname(),
-            "lease": str(lease_path),
-        }
-        attempts.append(attempt)
-        stages_data[stage.name] = {
-            "status": "running",
-            "description": stage.description,
-            "signature": signature,
-            "inputs": inputs,
-            "outputs": [str(path.resolve()) for path in stage.outputs],
-            "attempts": attempts,
-            "repository": self.repository,
-        }
-        self._write_manifest(manifest)
+        with _manifest_lock(self.config.run_root):
+            manifest = self._load_manifest()
+            stages_data: dict[str, Any] = manifest["stages"]
+            current = stages_data.get(stage.name)
+            attempts = (
+                list(current.get("attempts", [])) if isinstance(current, dict) else []
+            )
+            attempt_number = len(attempts) + 1
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = self.logs_dir / f"{_slug(stage.name)}.attempt-{attempt_number}.log"
+            attempt: dict[str, Any] = {
+                "number": attempt_number,
+                "started_at": _utc_now(),
+                "status": "running",
+                "log": str(log_path),
+                "commands": [command.serializable() for command in stage.commands],
+                "repository": self.repository,
+                "runner_pid": os.getpid(),
+                "runner_host": socket.gethostname(),
+                "lease": str(lease_path),
+            }
+            attempts.append(attempt)
+            stages_data[stage.name] = {
+                "status": "running",
+                "description": stage.description,
+                "cache_policy": stage.cache_policy,
+                "runtime_profile": stage.runtime_profile,
+                "resources": dict(stage.resources),
+                "needs": list(stage.needs),
+                "signature": signature,
+                "inputs": inputs,
+                "outputs": [str(path.resolve()) for path in stage.outputs],
+                "attempts": attempts,
+                "repository": self.repository,
+            }
+            self._write_manifest(manifest)
 
         print(f"[RUN] {stage.name}")
         try:
@@ -487,7 +587,11 @@ class Runner:
                     log.write(header + "\n")
                     log.flush()
                     environment = os.environ.copy()
+                    for key in command.unset_env:
+                        environment.pop(key, None)
                     environment.update(command.env)
+                    if self.force and "V2D_FORCE_STEPS" not in command.env:
+                        environment["V2D_FORCE_STEPS"] = "1"
                     process = subprocess.Popen(
                         command.argv,
                         cwd=command.cwd,
@@ -515,13 +619,26 @@ class Runner:
                 raise StageError(
                     f"stage {stage.name!r} did not produce required outputs: {missing}"
                 )
+            if stage.validator is not None:
+                try:
+                    stage.validator()
+                except StageError:
+                    raise
+                except Exception as exc:
+                    raise StageError(
+                        f"stage {stage.name!r} failed output validation: {exc}"
+                    ) from exc
         except BaseException as exc:
             attempt["status"] = "failed"
             attempt["finished_at"] = _utc_now()
             attempt["error"] = str(exc)
-            stages_data[stage.name]["status"] = "failed"
-            stages_data[stage.name]["last_error"] = str(exc)
-            self._write_manifest(manifest)
+            with _manifest_lock(self.config.run_root):
+                manifest = self._load_manifest()
+                stage_record = manifest["stages"][stage.name]
+                stage_record["attempts"][-1] = attempt
+                stage_record["status"] = "failed"
+                stage_record["last_error"] = str(exc)
+                self._write_manifest(manifest)
             if isinstance(exc, StageError):
                 raise
             raise StageError(f"stage {stage.name!r} failed: {exc}") from exc
@@ -529,10 +646,14 @@ class Runner:
         attempt["status"] = "completed"
         attempt["finished_at"] = _utc_now()
         attempt["exit_code"] = 0
-        stages_data[stage.name]["status"] = "completed"
-        stages_data[stage.name]["completed_at"] = attempt["finished_at"]
-        stages_data[stage.name].pop("last_error", None)
-        self._write_manifest(manifest)
+        with _manifest_lock(self.config.run_root):
+            manifest = self._load_manifest()
+            stage_record = manifest["stages"][stage.name]
+            stage_record["attempts"][-1] = attempt
+            stage_record["status"] = "completed"
+            stage_record["completed_at"] = attempt["finished_at"]
+            stage_record.pop("last_error", None)
+            self._write_manifest(manifest)
         print(f"[DONE] {stage.name}")
         return "completed"
 
@@ -541,6 +662,121 @@ class Runner:
             self.preview(stages)
             return ["dry-run"] * len(stages)
         return [self.run(stage) for stage in stages]
+
+    def run_dag(
+        self,
+        stages: Sequence[Stage],
+        *,
+        max_workers: int = 1,
+    ) -> dict[str, str]:
+        """Execute stages respecting ``needs`` dependencies and GPU conflicts."""
+        if max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
+
+        stage_by_name: dict[str, Stage] = {}
+        order_index: dict[str, int] = {}
+        for idx, stage in enumerate(stages):
+            if stage.name in stage_by_name:
+                raise StageError(f"duplicate stage name in DAG: {stage.name!r}")
+            stage_by_name[stage.name] = stage
+            order_index[stage.name] = idx
+
+        deps: dict[str, set[str]] = {
+            stage.name: {dep for dep in stage.needs if dep in stage_by_name}
+            for stage in stages
+        }
+        dependents: dict[str, list[str]] = {stage.name: [] for stage in stages}
+        in_degree: dict[str, int] = {}
+        for name, dep_set in deps.items():
+            in_degree[name] = len(dep_set)
+            for dep in dep_set:
+                dependents[dep].append(name)
+
+        # Validate acyclicity via Kahn's algorithm.
+        check_degree = dict(in_degree)
+        queue = [stage.name for stage in stages if check_degree[stage.name] == 0]
+        visited = 0
+        while queue:
+            current = queue.pop(0)
+            visited += 1
+            for child in dependents[current]:
+                check_degree[child] -= 1
+                if check_degree[child] == 0:
+                    queue.append(child)
+        if visited != len(stages):
+            cyclic = sorted(
+                name for name, degree in check_degree.items() if degree > 0
+            )
+            raise StageError(
+                f"cycle detected in stage dependencies: {', '.join(cyclic)}"
+            )
+
+        if self.dry_run:
+            self.preview(stages)
+            return {stage.name: "dry-run" for stage in stages}
+
+        if not stages:
+            return {}
+
+        ready = [stage.name for stage in stages if in_degree[stage.name] == 0]
+        outcomes: dict[str, str] = {}
+
+        if max_workers == 1:
+            while ready:
+                name = ready.pop(0)
+                outcomes[name] = self.run(stage_by_name[name])
+                for child in dependents[name]:
+                    in_degree[child] -= 1
+                    if in_degree[child] == 0:
+                        ready.append(child)
+                ready.sort(key=order_index.__getitem__)
+            return {stage.name: outcomes[stage.name] for stage in stages}
+
+        in_flight: dict[Future[str], Stage] = {}
+        first_error: BaseException | None = None
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            while (ready and first_error is None) or in_flight:
+                if first_error is None:
+                    scheduled: list[str] = []
+                    for name in ready:
+                        if len(in_flight) >= max_workers:
+                            break
+                        candidate = stage_by_name[name]
+                        if any(
+                            _gpu_conflicts(candidate, running_stage)
+                            for running_stage in in_flight.values()
+                        ):
+                            continue
+                        future = executor.submit(self.run, candidate)
+                        in_flight[future] = candidate
+                        scheduled.append(name)
+                    if scheduled:
+                        scheduled_set = set(scheduled)
+                        ready = [name for name in ready if name not in scheduled_set]
+
+                if not in_flight:
+                    break
+
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    completed_stage = in_flight.pop(future)
+                    try:
+                        outcome = future.result()
+                    except BaseException as exc:
+                        if first_error is None:
+                            first_error = exc
+                    else:
+                        outcomes[completed_stage.name] = outcome
+                        for child in dependents[completed_stage.name]:
+                            in_degree[child] -= 1
+                            if in_degree[child] == 0:
+                                ready.append(child)
+                        ready.sort(key=order_index.__getitem__)
+
+        if first_error is not None:
+            raise first_error
+
+        return {stage.name: outcomes[stage.name] for stage in stages}
 
 
 def _checkpoint_number(path: Path) -> int:

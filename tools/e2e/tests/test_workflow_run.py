@@ -56,7 +56,10 @@ fi
         self.temporary.cleanup()
 
     def run_e2e(
-        self, mode: str, human_motion_data_dir: str = ""
+        self,
+        mode: str,
+        human_motion_data_dir: str = "",
+        container_name: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         environment = os.environ.copy()
         environment.update(
@@ -74,19 +77,21 @@ fi
                 "FAKE_RUN_ROOT": str(self.run_root),
             }
         )
+        argv = [
+            "bash",
+            str(WORKFLOW_RUNNER),
+            "e2e-run",
+            "latest",
+            "0",
+            "--run-data",
+            str(self.run_root),
+            "--recreate-on-mount-change",
+        ]
+        if container_name is not None:
+            argv.extend(["--container-name", container_name])
+        argv.extend(["--", "true"])
         return subprocess.run(
-            [
-                "bash",
-                str(WORKFLOW_RUNNER),
-                "e2e-run",
-                "latest",
-                "0",
-                "--run-data",
-                str(self.run_root),
-                "--recreate-on-mount-change",
-                "--",
-                "true",
-            ],
+            argv,
             cwd=REPO_ROOT / "robotic_grounding",
             env=environment,
             check=False,
@@ -130,6 +135,18 @@ fi
                 f"-v {external_data / dataset}:{container_data}/{dataset}", commands
             )
         self.assertNotIn(f"-v {external_data}:{container_data}", commands)
+
+    def test_custom_container_name_isolates_run(self) -> None:
+        custom_name = "robotic-grounding-latest-gpu0-deadbeef"
+        result = self.run_e2e("reuse", container_name=custom_name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.log.read_text()
+        self.assertIn(f"--name {custom_name}", commands)
+        self.assertIn(
+            f"exec --workdir /workspace/video_to_data/robotic_grounding {custom_name} true",
+            commands,
+        )
+        self.assertNotIn(f"stop {CONTAINER_NAME}", commands)
 
 
 if __name__ == "__main__":

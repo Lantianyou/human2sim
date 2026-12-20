@@ -35,6 +35,7 @@ E2E_RUN_DATA=""
 E2E_MANO_DIR=""
 E2E_CHECKPOINT=""
 E2E_WORKDIR="/workspace/video_to_data/robotic_grounding"
+E2E_CONTAINER_NAME=""
 E2E_RECREATE_ON_MOUNT_CHANGE="0"
 E2E_COMMAND=()
 
@@ -61,6 +62,11 @@ if [ "$CMD" = "e2e-run" ]; then
             --workdir)
                 [ $# -ge 2 ] || { echo "Error: --workdir requires a path." >&2; exit 2; }
                 E2E_WORKDIR="$2"
+                shift 2
+                ;;
+            --container-name)
+                [ $# -ge 2 ] || { echo "Error: --container-name requires a name." >&2; exit 2; }
+                E2E_CONTAINER_NAME="$2"
                 shift 2
                 ;;
             --recreate-on-mount-change)
@@ -99,6 +105,9 @@ fi
 
 IMAGE_NAME="robotic-grounding${ARCH_SUFFIX}:${VERSION}"
 CONTAINER_NAME="robotic-grounding${ARCH_SUFFIX}-${VERSION}-gpu${GPU_DEVICE}"
+if [ -n "$E2E_CONTAINER_NAME" ]; then
+    CONTAINER_NAME="$E2E_CONTAINER_NAME"
+fi
 NGC_LOCATION="nvcr.io/your-org/your-team"
 
 wait_for_container_removal() {
@@ -418,7 +427,7 @@ EOF
 
     *)
         echo "Usage: $0 {build|push|pull|start|shell|exec|stop}[-aarch64] [version] [gpu]"
-        echo "       $0 e2e-run [version] [gpu] --run-data PATH [--mano-dir PATH] [--checkpoint FILE] [--workdir PATH] [--recreate-on-mount-change] -- <command>"
+        echo "       $0 e2e-run [version] [gpu] --run-data PATH [--container-name NAME] [--mano-dir PATH] [--checkpoint FILE] [--workdir PATH] [--recreate-on-mount-change] -- <command>"
         echo ""
         echo "  build [version]               - Build x86_64 image (default: latest)"
         echo "  build-aarch64 [version]        - Build aarch64 image (default: latest-aarch64)"

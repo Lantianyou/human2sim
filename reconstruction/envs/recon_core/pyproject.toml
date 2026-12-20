@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Unified Python 3.12 + PyTorch cu128 core environment family for reconstruction.
+# Consolidates the 7 identical-stack v2d modules that share Python 3.12,
+# PyTorch 2.7.0+cu128, and NumPy <2 without conflicting custom CUDA extensions:
+#   - v2d_host
+#   - v2d_anycalib
+#   - v2d_depth_pro2
+#   - v2d_geocalib
+#   - v2d_sam3 (and v2d_sam2 alias)
+#   - v2d_egomatrix
+#   - v2d_task_library_loader
+#
+# Usage:
+#   uv sync --project reconstruction/envs/recon_core --frozen
+#   # or via reconstruction/scripts/setup_cluster_uv.sh recon_core
+
+[project]
+name = "human2sim-recon-core"
+version = "0.1.0"
+description = "Unified Python 3.12 + PyTorch cu128 environment for core Human2Sim reconstruction modules"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # Core PyTorch + CUDA 12.8 stack (native wheels on both linux x86_64 and aarch64)
+    "torch==2.10.0+cu128",
+    "torchvision==0.25.0+cu128",
+
+    # Shared numeric / image / video / geometry stack (NumPy <2 boundary)
+    "numpy>=1.26.4,<2",
+    "scipy>=1.13,<2",
+    "Pillow>=11.3,<12",
+    "pillow-heif>=0.21",
+    "opencv-python-headless>=4.10,<4.12",
+    "imageio>=2.35",
+    "imageio-ffmpeg>=0.5.1",
+    "av>=14.1",
+    "trimesh>=4.5,<5",
+    "rtree>=1.3",
+    "six>=1.16",
+    "tqdm>=4.66",
+    "PyYAML>=6.0,<7",
+    "setuptools>=70,<81",
+
+    # Depth Pro 2-L
+    "safetensors>=0.4.5",
+    "huggingface-hub>=1.0",
+    "timm>=1.0.27,<1.1",
+
+    # SAM 3.1 (sam3 repo installed editable in post-sync)
+    "psutil>=6.0",
+    "einops>=0.8",
+    "pycocotools>=2.0.8",
+    "h5py>=3.12",
+    "omegaconf>=2.3",
+    "modelscope>=1.22",
+
+    # EgoMatrix + Point2Pose
+    "libigl>=2.6.3,<2.7",
+    "dm-tree>=0.1.8",
+    "einshape==1.0",
+    "yourdfpy>=0.0.60",
+    "pycollada>=0.8",
+
+    # Task library loader
+    "deprecation>=2.1",
+    "pyarrow>=17,<20",
+    "viser>=0.2",
+]
+
+[project.optional-dependencies]
+# Pinned upstream model repos installed with recon-core
+models = [
+    "anycalib @ git+https://github.com/javrtg/AnyCalib.git",
+    "geocalib @ git+https://github.com/cvg/GeoCalib.git",
+    "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git@aa389cbb0b74341664ed663a0966c859905cd6c0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://mirror.nju.edu.cn/pytorch/whl/cu128/"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[tool.uv]
+# Target standard Linux GPU clusters (x86_64 and aarch64) for deterministic lockfiles.
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+# Keep headless OpenCV only so transitive opencv-python deps do not clobber cv2
+# or require libGL/X11 on headless GPU nodes.
+exclude-dependencies = ["opencv-python"]
+package = false
